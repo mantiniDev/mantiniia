@@ -81,13 +81,13 @@
   // ---------------- tabela de amostras ----------------
   function tabela(dv, stbl, ts, deslocamento) {
     const c = (t) => filho(dv, stbl, t);
-    const stsz = c('stsz'), stco = c('stco') || c('co64'), stsc = c('stsc'), stts = c('stts'), ctts = c('ctts'), stss = c('stss');
+    const stco32 = c('stco'), stsz = c('stsz'), stco = stco32 || c('co64'), stsc = c('stsc'), stts = c('stts'), ctts = c('ctts'), stss = c('stss');
     if (!stsz || !stco || !stsc || !stts) throw new Error('índice do MP4 incompleto');
     const fixo = dv.getUint32(stsz.ini + 4), n = dv.getUint32(stsz.ini + 8);
     const tamanho = new Uint32Array(n);
     for (let i = 0; i < n; i++) tamanho[i] = fixo || dv.getUint32(stsz.ini + 12 + i * 4);
     // posição: blocos (chunks) e quantas amostras há em cada um
-    const nb = dv.getUint32(stco.ini + 4), largo = stco === c('co64');
+    const nb = dv.getUint32(stco.ini + 4), largo = !stco32;          // co64: arquivos acima de 4 GB
     const bloco = new Float64Array(nb);
     for (let i = 0; i < nb; i++) bloco[i] = largo ? Number(dv.getBigUint64(stco.ini + 8 + i * 8)) : dv.getUint32(stco.ini + 8 + i * 4);
     const ne = dv.getUint32(stsc.ini + 4), ent = [];
