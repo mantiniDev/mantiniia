@@ -22,9 +22,9 @@
     const cMov = new OffscreenCanvas(32, 18), xMov = cMov.getContext('2d', { willReadFrequently: true });
     const cMini = new OffscreenCanvas(160, 90), xMini = cMini.getContext('2d', { alpha: false });
     return {
-      inicioArquivo(file, info, t0) {
-        // a câmera grava a hora do FIM do arquivo; o início é essa hora menos a duração
-        arquivos.push({ nome: file.name, t0, dur: info.duracao, inicioMs: file.lastModified - info.duracao * 1000 });
+      inicioArquivo(file, info, t0, inicioMs) {
+        // a câmera grava a hora do FIM do arquivo; o início é essa hora menos a duração (MP4: hora do próprio arquivo, se houver)
+        arquivos.push({ nome: file.name, t0, dur: info.duracao, inicioMs: inicioMs ?? file.lastModified - info.duracao * 1000 });
         lp = 0;
       },
       /** f: amostras mono (Float32) na taxa original; tIni: segundo do vídeo juntado da primeira amostra */
@@ -238,9 +238,47 @@
   }
 
   // ---------------- interface ----------------
-  let analise = null, assinatura = '', trilha = null, resultado = null, marcados = new Set(), ocupado = false, cancelado = false;
-  const urls = [];
+  let analise = null, trilha = null, resultado = null, marcados = new Set(), ocupado = false, cancelado = false;
+  const urls = [], analises = new Map();            // análise de cada conjunto de vídeos (os .avi da lista ou um MP4)
   const assinar = (lista) => lista.map((i) => i.file.name + ':' + i.file.size).join('|');
+
+  // ---------------- fonte: os .avi da lista ou um MP4 já pronto ----------------
+  let mp4 = null;                                   // { file, d (Mp4.abrir), cfgV, cfgA, item: { file, info } }
+  const usandoMp4 = () => $('rs-fonte').value === 'mp4';
+  const listaAtual = () => (usandoMp4() ? (mp4 ? [mp4.item] : []) : J()?.lista() || []);
+
+  async function abrirMp4(file) {
+    const d = await Mp4.abrir(file);
+    if (!d.video.codec) throw new Error(`o vídeo está no formato "${d.video.formato}", que esta página não lê`);
+    const cfgV = { codec: d.video.codec, codedWidth: d.video.largura, codedHeight: d.video.altura, ...(d.video.descricao ? { description: d.video.descricao } : {}) };
+    if (!(await VideoDecoder.isConfigSupported(cfgV)).supported) throw new Error(`este navegador não decodifica o vídeo deste arquivo (${d.video.codec})`);
+    let cfgA = null;
+    if (d.audio?.codec) {
+      cfgA = { codec: d.audio.codec, sampleRate: d.audio.taxa, numberOfChannels: d.audio.canais, ...(d.audio.descricao ? { description: d.audio.descricao } : {}) };
+      if (!(await AudioDecoder.isConfigSupported(cfgA).catch(() => ({}))).supported) cfgA = null;
+    }
+    const fps = Math.round(d.fps * 100) / 100;
+    const info = { duracao: d.duracao, fps, quadros: Math.round(d.duracao * fps), largura: d.video.largura, altura: d.video.altura,
+      audio: cfgA ? { taxa: d.audio.taxa, canais: d.audio.canais } : null };
+    return { file, d, cfgV, cfgA, item: { file, info } };
+  }
+  async function escolherMp4(file) {
+    if (ocupado || J()?.ocupado()) return J().toast('Espere terminar o que está em andamento.', true);
+    const el = $('rs-mp4-info'), antes = el.textContent;
+    $('rs-fonte').value = 'mp4'; el.textContent = `Lendo ${file.name}…`;
+    try {
+      mp4 = await abrirMp4(file);
+      const i = mp4.item.info;
+      el.textContent = `${file.name} · ${fmtDur(i.duracao)} · ${i.largura}×${i.altura} · ${num(i.fps, i.fps % 1 ? 2 : 0)} fps · ` +
+        (i.audio ? 'com som' : mp4.d.audio ? 'som em formato não suportado (o resumo sai sem som)' : 'sem som');
+    } catch (e) { el.textContent = mp4 ? antes : ''; J().toast(`Não foi possível abrir ${file.name}: ${e.message}`, true); }   // fica o MP4 anterior, se havia
+    fonteMudou();
+  }
+  function fonteMudou() {
+    $('rs-mp4-wrap').classList.toggle('hidden', !usandoMp4());
+    const a = analises.get(assinar(listaAtual())) || null;
+    if (a !== analise) { analise = a; recalcular(true); } else atualizar();
+  }
   const cfgAtual = () => ({ tipo: $('rs-tipo').value, lance: +$('rs-lance').value, total: +$('rs-total').value, trilha, ajuste: lerAjuste() });
   function lerAjuste() {
     const v = $('rs-ajuste').value.trim().replace(',', '.');
@@ -252,22 +290,30 @@
   }
 
   function listaMudou(lista) {
-    $('card-resumo').classList.toggle('hidden', !lista.length);
-    if (assinar(lista) !== assinatura) { analise = null; resultado = null; }
-    atualizar();
+    const sel = $('rs-fonte');
+    sel.querySelector('option[value="lista"]').disabled = !lista.length;
+    if (!ocupado) {
+      if (!lista.length) sel.value = 'mp4';
+      else if (usandoMp4() && !mp4) sel.value = 'lista';
+    }
+    fonteMudou();
   }
   function receberAnalise(an, lista) {
-    analise = an; assinatura = assinar(lista);
-    recalcular(true);
+    analises.set(assinar(lista), an);
+    $('rs-fonte').value = 'lista';
+    analise = null; fonteMudou();
   }
 
   function atualizar() {
     const bike = $('rs-tipo').value === 'bike';
     $('rs-bike').classList.toggle('hidden', !bike);
     $('rs-vel-wrap').classList.toggle('hidden', !bike || !trilha);
-    $('rs-status').textContent = ocupado ? '' : analise ? `Análise pronta (${fmtDur(analise.dur)} de vídeo).` : 'Os vídeos ainda não foram analisados. A análise também é feita automaticamente durante "Juntar e converter".';
-    $('rs-analisar').textContent = analise ? 'Analisar de novo' : 'Analisar vídeos';
-    $('rs-analisar').disabled = ocupado || J()?.ocupado() || !J()?.lista().length;
+    const m = usandoMp4(), travado = ocupado || J()?.ocupado();
+    $('rs-status').textContent = ocupado ? '' : analise ? `Análise pronta (${fmtDur(analise.dur)} de vídeo).`
+      : m ? (mp4 ? 'O vídeo ainda não foi analisado.' : 'Escolha o MP4.') : 'Os vídeos ainda não foram analisados. A análise também é feita automaticamente durante "Juntar e converter".';
+    $('rs-analisar').textContent = analise ? 'Analisar de novo' : m ? 'Analisar o vídeo' : 'Analisar vídeos';
+    $('rs-analisar').disabled = travado || !listaAtual().length;
+    $('rs-fonte').disabled = travado; $('rs-mp4').disabled = travado;
     const seg = segmentos();
     $('rs-gerar').disabled = ocupado || J()?.ocupado() || !seg.length;
     $('rs-soma').textContent = seg.length ? `${marcados.size} lance(s) · ${fmtDur(seg.reduce((t, s) => t + s.b - s.a, 0))} de resumo` : '';
@@ -330,6 +376,7 @@
 
   // passada só de análise: lê som e alguns quadros por segundo (não converte nada)
   async function analisar() {
+    if (usandoMp4()) return analisarMp4();
     const lista = J().lista(); if (!lista.length || !J().pronto()) return;
     ocupado = true; cancelado = false; $('rs-cancelar').classList.remove('hidden'); atualizar();
     const col = criarColetor(), fps = lista[0].info.fps, total = lista.reduce((t, i) => t + i.info.quadros, 0);
@@ -361,9 +408,149 @@
     } finally { ocupado = false; $('rs-cancelar').classList.add('hidden'); progresso(null); atualizar(); }
   }
 
-  // monta o MP4 do resumo: codifica só os quadros dos lances marcados, direto dos AVIs originais
+  // ---------------- MP4: decodificação ----------------
+  // espera a fila do decodificador baixar (pelo evento, não por temporizador: aba em segundo plano não fica lenta)
+  const esperarDec = (dec, max) => (dec.decodeQueueSize <= max ? Promise.resolve() : new Promise((r) => {
+    const f = () => { if (dec.decodeQueueSize <= max || dec.state !== 'configured') { dec.removeEventListener('dequeue', f); r(); } };
+    dec.addEventListener('dequeue', f);
+  }));
+  function decodificador(Tipo, cfg) {
+    const r = { saida: [], erro: null };
+    r.dec = new Tipo({ output: (x) => r.saida.push(x), error: (e) => { r.erro = e; } });
+    r.dec.configure(cfg);
+    return r;
+  }
+  /** AudioData → Float32 intercalado com o número de canais pedido (mono: média dos canais). */
+  function pcmDe(ad, canais) {
+    const n = ad.numberOfFrames, c = ad.numberOfChannels, planos = [];
+    for (let i = 0; i < c; i++) { const p = new Float32Array(n); ad.copyTo(p, { planeIndex: i, format: 'f32-planar' }); planos.push(p); }
+    if (canais === 1) {
+      if (c === 1) return planos[0];
+      const m = new Float32Array(n);
+      for (let i = 0; i < n; i++) { let s = 0; for (const p of planos) s += p[i]; m[i] = s / c; }
+      return m;
+    }
+    const out = new Float32Array(n * canais);
+    for (let i = 0; i < n; i++) for (let k = 0; k < canais; k++) out[i * canais + k] = planos[Math.min(k, c - 1)][i];
+    return out;
+  }
+  const pedacoVideo = (tv, i, dados) => new EncodedVideoChunk({ type: tv.chave[i] ? 'key' : 'delta', timestamp: Math.round(tv.cts[i] * 1e6), data: dados });
+  const pedacoAudio = (ta, i, dados) => new EncodedAudioChunk({ type: 'key', timestamp: Math.round(ta.cts[i] * 1e6), data: dados });
+
+  // análise do MP4: todo o som e só os quadros-chave da imagem (bastam para o movimento e as miniaturas, e é bem mais rápido)
+  async function analisarMp4() {
+    if (!mp4) return;
+    const { d, cfgV, cfgA, file, item } = mp4;
+    ocupado = true; cancelado = false; $('rs-cancelar').classList.remove('hidden'); atualizar();
+    const col = criarColetor(), A = cfgA ? decodificador(AudioDecoder, cfgA) : null;
+    const V = decodificador(VideoDecoder, { ...cfgV, hardwareAcceleration: 'no-preference' });
+    try {
+      col.inicioArquivo(file, item.info, 0, d.criadoMs ?? undefined);
+      const parteSom = A ? 0.35 : 0;
+      if (A) {
+        const ta = d.audio, idx = Array.from({ length: ta.n }, (_, i) => i);
+        const drenar = () => { while (A.saida.length) { const ad = A.saida.shift(); col.audio(pcmDe(ad, 1), ad.sampleRate, ad.timestamp / 1e6); ad.close(); } };
+        let k = 0;
+        for await (const x of Mp4.ler(file, ta, idx)) {
+          if (cancelado) throw new Error('cancelado');
+          if (A.erro) throw A.erro;
+          A.dec.decode(pedacoAudio(ta, x.i, x.dados));
+          if (A.dec.decodeQueueSize > 40) await esperarDec(A.dec, 10);
+          drenar();
+          if (++k % 400 === 0) progresso(k / ta.n * parteSom, `Analisando o som · ${Math.floor(k / ta.n * 100)}%`);
+        }
+        await A.dec.flush(); drenar();
+      }
+      const tv = d.video, chaves = [];
+      for (let i = 0; i < tv.n; i++) if (tv.chave[i]) chaves.push(i);
+      const drenarV = async () => {
+        while (V.saida.length) {
+          const f = V.saida.shift(), t = f.timestamp / 1e6;
+          if (!(t >= 0 && col.querQuadro(t))) { f.close(); continue; }
+          // reduz na placa de vídeo antes de ler (copiar o quadro inteiro para a memória é o que mais demora)
+          let bmp = null;
+          try { bmp = await createImageBitmap(f, { resizeWidth: 160, resizeHeight: 90, resizeQuality: 'medium' }); } catch { /* usa o quadro inteiro */ }
+          try { await col.quadro(bmp || f, t); } finally { bmp?.close(); f.close(); }
+        }
+      };
+      let k = 0;
+      for await (const x of Mp4.ler(file, tv, chaves)) {
+        if (cancelado) throw new Error('cancelado');
+        if (V.erro) throw V.erro;
+        V.dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: Math.round(tv.cts[x.i] * 1e6), data: x.dados }));
+        await esperarDec(V.dec, 2); await drenarV();
+        if (++k % 20 === 0) progresso(parteSom + k / chaves.length * (1 - parteSom), `Analisando a imagem · ${Math.floor(k / chaves.length * 100)}%`);
+      }
+      await V.dec.flush(); await drenarV();
+      if (V.erro) throw V.erro;
+      analises.set(assinar([item]), col.fim(d.duracao));
+      analise = null; fonteMudou();
+      if (trilha) foraDoPedal() && alinharAgora();
+      J().toast('Análise pronta.');
+    } catch (e) {
+      if (e.message === 'cancelado') J().toast('Análise cancelada.'); else { console.error(e); J().toast('Erro na análise: ' + (e.message || e), true); }
+    } finally {
+      for (const r of [A, V]) { if (!r) continue; r.saida.forEach((x) => x.close()); try { r.dec.close(); } catch { /* já fechado */ } }
+      ocupado = false; $('rs-cancelar').classList.add('hidden'); progresso(null); atualizar();
+    }
+  }
+
+  /** Lê um lance do MP4: quadros na taxa de saída (o último quadro decodificado em cada instante) e o som do trecho. */
+  async function lanceMp4(g, fps, canais, aoQuadro, aoSom) {
+    const { d, cfgV, cfgA, file } = mp4, tv = d.video, ta = d.audio;
+    const V = decodificador(VideoDecoder, { ...cfgV, hardwareAcceleration: 'no-preference' });
+    const A = cfgA ? decodificador(AudioDecoder, cfgA) : null;
+    try {
+      if (A) {
+        const idx = [];
+        for (let i = 0; i < ta.n; i++) if (ta.cts[i] >= g.a - 0.1 && ta.cts[i] <= g.b + 0.05) idx.push(i);
+        const drenar = () => { while (A.saida.length) { const ad = A.saida.shift(); aoSom(pcmDe(ad, canais), ad.sampleRate, ad.timestamp / 1e6); ad.close(); } };
+        for await (const x of Mp4.ler(file, ta, idx)) {
+          if (A.erro) throw A.erro;
+          A.dec.decode(pedacoAudio(ta, x.i, x.dados));
+          if (A.dec.decodeQueueSize > 40) await esperarDec(A.dec, 10);
+          drenar();
+        }
+        await A.dec.flush(); drenar();
+      }
+      // vídeo: do quadro-chave anterior ao início do lance até passar do fim
+      let k0 = 0;
+      for (let i = 0; i < tv.n && tv.dts[i] <= g.a; i++) if (tv.chave[i]) k0 = i;
+      const idx = [];
+      for (let i = k0; i < tv.n && tv.dts[i] <= g.b + 1 / fps; i++) idx.push(i);
+      const nq = Math.max(1, Math.round((g.b - g.a) * fps));
+      let q = 0, atual = null;
+      const tq = () => g.a + q / fps;
+      const drenar = async () => {
+        while (V.saida.length) {
+          const f = V.saida.shift(), tf = f.timestamp / 1e6;
+          if (atual) while (q < nq && tq() < tf - 1e-4) { await aoQuadro(atual, tq()); q++; }
+          atual?.close(); atual = f;
+        }
+      };
+      for await (const x of Mp4.ler(file, tv, idx)) {
+        if (cancelado) throw new Error('cancelado');
+        if (V.erro) throw V.erro;
+        V.dec.decode(pedacoVideo(tv, x.i, x.dados));
+        await esperarDec(V.dec, 3); await drenar();
+        if (q >= nq) break;
+      }
+      await V.dec.flush(); await drenar();
+      if (V.erro) throw V.erro;
+      while (atual && q < nq) { await aoQuadro(atual, tq()); q++; }
+      atual?.close();
+    } finally {
+      for (const r of [A, V]) { if (!r) continue; r.saida.forEach((x) => x.close()); try { r.dec.close(); } catch { /* já fechado */ } }
+    }
+  }
+
+  // monta o MP4 do resumo: codifica só os quadros dos lances marcados, direto dos AVIs originais (ou do MP4)
   // nome sugerido para o arquivo do resumo
-  const nomeResumo = () => (J().nomeBase().replace(/(_juntado)?\.mp4$/i, '') || 'video') + '_resumo.mp4';
+  const nomeResumo = () => ((usandoMp4() && mp4 ? mp4.file.name.replace(/\.(mp4|m4v|mov)$/i, '') : J().nomeBase().replace(/(_juntado)?\.mp4$/i, '')) || 'video') + '_resumo.mp4';
+  const foraDoPedal = () => {
+    const ini = relogio(analise, 0) + lerAjuste() * 1000, fim = relogio(analise, analise.dur) + lerAjuste() * 1000;
+    return !(ini < trilha.fim && fim > trilha.inicio);
+  };
 
   /** Pede, no clique de "Juntar e converter", onde salvar o resumo (depois o navegador não deixa abrir a janela).
    *  Devolve o arquivo escolhido, null (montar na memória e baixar no fim) ou false (a pessoa desistiu do resumo). */
@@ -377,7 +564,7 @@
   async function gerar(opc = {}) {
     const auto = 'destino' in opc;
     if (auto && opc.tipo && $('rs-tipo').value !== opc.tipo) { $('rs-tipo').value = opc.tipo; recalcular(true); }
-    const lista = J().lista(), segs = segmentos();
+    const deMp4 = usandoMp4(), lista = listaAtual(), segs = segmentos();
     if (!lista.length || !analise) return;
     if (!segs.length) { if (auto) { $('rs-fim').innerHTML = '<div class="aviso">Nenhum lance encontrado para o resumo.</div>'; J().toast('Vídeo pronto, mas nenhum lance foi encontrado para o resumo.'); } return; }
     if (auto) $('card-resumo').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -414,7 +601,7 @@
     const aenc = a ? new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: (e) => { erroCodec = e; } }) : null;
     aenc?.configure(a.cfg);
 
-    const tela = sd.escala || comVel ? new OffscreenCanvas(sd.w, sd.h) : null, ctx = tela?.getContext('2d', { alpha: false });
+    const tela = sd.escala || comVel || deMp4 ? new OffscreenCanvas(sd.w, sd.h) : null, ctx = tela?.getContext('2d', { alpha: false });
     if (ctx) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; }
     const esperar = async (enc, max) => { while (enc.encodeQueueSize > max) await new Promise((r) => setTimeout(r, 4)); };
 
@@ -439,12 +626,41 @@
       await esperar(aenc, 20); escreverAudio(f);
     };
     const segEm = (t) => { for (let i = 0; i < segs.length; i++) if (t >= segs[i].a && t < segs[i].b) return i; return -1; };
+    /** Grava um quadro do lance s (t: segundo do vídeo de origem, para a velocidade). Quem chama fecha a imagem. */
+    const emitir = async (img, s, t) => {
+      const e = est[s]; if (e.ini < 0) e.ini = out;
+      const opts = { timestamp: Math.round(out * durQ), duration: Math.round(durQ) };
+      let vf;
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, sd.w, sd.h);
+        if (comVel) desenharVelocidade(ctx, sd.w, sd.h, velEm(trilha, relogio(analise, t) + cfg.ajuste * 1000));
+        vf = new VideoFrame(tela, opts);
+      } else vf = new VideoFrame(img, opts);
+      await esperar(venc, 6);
+      venc.encode(vf, { keyFrame: e.q === 0 || out % gop === 0 }); vf.close();
+      e.q++; out++;
+      if (out % 15 === 0) progresso(out / totalQ, `Gerando o resumo · ${fmtDur(out / fps)} de ${fmtDur(totalQ / fps)}`);
+    };
+    // som de um lance do MP4: guarda na taxa original, a partir do início do lance
+    const somMp4 = (s) => (f, taxa, tIni) => {
+      taxaEntrada = taxa;                               // a do decodificador (no HE-AAC difere da declarada no arquivo)
+      let pos = Math.round((tIni - segs[s].a) * taxaEntrada);
+      if (pos < 0) { f = f.subarray(Math.min(f.length, -pos * canais)); pos = 0; }
+      if (f.length) est[s].audio.push({ pos, dados: f });
+    };
 
     ocupado = true; cancelado = false; $('rs-cancelar').classList.remove('hidden'); $('rs-fim').innerHTML = ''; atualizar();
     let trava = null; try { trava = await navigator.wakeLock?.request('screen'); } catch { /* sem trava */ }
     const t0 = performance.now();
     try {
-      for (const [k, it] of lista.entries()) {
+      if (deMp4) for (let s = 0; s < segs.length; s++) {
+        if (cancelado) throw new Error('cancelado');
+        if (erroCodec) throw erroCodec;
+        progresso(out / totalQ, `Lendo o lance ${s + 1} de ${segs.length}…`);
+        await lanceMp4(segs[s], fps, canais, (img, t) => emitir(img, s, t), a ? somMp4(s) : () => {});
+        await fechar(s);
+      }
+      else for (const [k, it] of lista.entries()) {
         const info = it.info, arq = analise.arquivos[k], ta0 = arq.t0;
         if (!segs.some((s) => s.b > ta0 && s.a < ta0 + arq.dur + 1)) continue;          // arquivo sem lance: nem lê
         let gq = Math.round(ta0 * fps), as = 0, ultimo = null;
@@ -461,19 +677,7 @@
             // quadro que não decodifica: repete o anterior (como na conversão completa), para não encurtar o lance
             let img = await new ImageDecoder({ data: ultimo, type: 'image/jpeg' }).decode().then((r) => r.image).catch(() => null);
             if (img) { ultimoImg?.close(); ultimoImg = img.clone(); } else if (ultimoImg) { img = ultimoImg.clone(); falhas++; } else continue;
-            const e = est[s]; if (e.ini < 0) e.ini = out;
-            let vf;
-            const ts = Math.round(out * durQ), opts = { timestamp: ts, duration: Math.round(durQ) };
-            if (ctx) {
-              ctx.drawImage(img, 0, 0, sd.w, sd.h);
-              if (comVel) desenharVelocidade(ctx, sd.w, sd.h, velEm(trilha, relogio(analise, t) + cfg.ajuste * 1000));
-              vf = new VideoFrame(tela, opts);
-            } else vf = new VideoFrame(img, opts);
-            img.close();
-            await esperar(venc, 6);
-            venc.encode(vf, { keyFrame: e.q === 0 || out % gop === 0 }); vf.close();
-            e.q++; out++;
-            if (out % 15 === 0) progresso(out / totalQ, `Gerando o resumo · ${fmtDur(out / fps)} de ${fmtDur(totalQ / fps)}`);
+            try { await emitir(img, s, t); } finally { img.close(); }
           } else if (a && info.audio) {
             const f = J().pcmParaFloat(x.dados, info.audio.bits, info.audio.canais, canais), n = f.length / canais;
             const ta = ta0 + as / info.audio.taxa, tb = ta + n / info.audio.taxa; as += n;
@@ -541,11 +745,13 @@
       }
       recalcular(true);
     });
+    $('rs-fonte').addEventListener('change', fonteMudou);
+    $('rs-mp4').addEventListener('change', (ev) => { const f = ev.target.files[0]; ev.target.value = ''; if (f) escolherMp4(f); });
     $('rs-alinhar').addEventListener('click', alinharAgora);
     $('rs-analisar').addEventListener('click', () => analisar());
     $('rs-gerar').addEventListener('click', () => gerar());
     $('rs-cancelar').addEventListener('click', () => { if (confirm('Cancelar?')) cancelado = true; });
-    atualizar();
+    listaMudou(J()?.lista() || []);
   }
   function alinharAgora() {
     if (!trilha) return J().toast('Carregue antes o GPX do Strava.', true);
@@ -558,5 +764,5 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar); else iniciar();
 
-  window.Resumo = { criarColetor, receberAnalise, listaMudou, pedirDestino, gerar, ocupado: () => ocupado, _teste: { lerTrilha, calcularLances, alinhar, media, mediana, velEm, relogio } };
+  window.Resumo = { criarColetor, receberAnalise, listaMudou, pedirDestino, gerar, escolherMp4, ocupado: () => ocupado, _teste: { lerTrilha, calcularLances, alinhar, media, mediana, velEm, relogio } };
 })();

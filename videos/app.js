@@ -23,7 +23,12 @@
   const ordenarNome = () => itens.sort((a, b) => a.file.name.localeCompare(b.file.name, 'pt-BR', { numeric: true }));
   async function adicionar(files) {
     const avis = [...files].filter((f) => /\.avi$/i.test(f.name) || f.type.includes('avi') || f.type.includes('msvideo'));
-    if (avis.length < files.length) toast('Só arquivos .avi entram na lista.', true);
+    const mp4s = [...files].filter((f) => !avis.includes(f) && /\.(mp4|m4v|mov)$/i.test(f.name));
+    if (mp4s.length && window.Resumo) {                    // MP4 já pronto: não se junta, mas dá para fazer o resumo dele
+      window.Resumo.escolherMp4(mp4s[0]);
+      toast(mp4s.length > 1 ? 'A junção é só de .avi. O primeiro MP4 foi para o quadro do resumo.' : 'A junção é só de .avi. O MP4 foi para o quadro "Resumo dos melhores momentos".');
+      $('card-resumo').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (avis.length < files.length) toast('Só arquivos .avi entram na lista.', true);
     for (const file of avis) {
       if (itens.some((i) => i.file.name === file.name && i.file.size === file.size)) continue;
       const it = { file, info: null, thumb: null, erro: null };
