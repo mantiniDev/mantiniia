@@ -53,8 +53,9 @@
       <p class="muted" style="margin:0 0 14px">Junta vários arquivos .avi da câmera de ação num único vídeo MP4 (H.264), pronto para o YouTube.
         Tudo acontece <b>no seu computador</b>: os vídeos não são enviados para lugar nenhum.</p>
       <label class="drop" id="drop">
-        <input type="file" id="arquivos" accept=".avi,video/x-msvideo,video/avi" multiple hidden>
-        <b>Arraste aqui os vídeos .avi</b><br>ou clique para escolher (pode selecionar vários de uma vez)
+        <input type="file" id="arquivos" accept=".avi,video/x-msvideo,video/avi,.mp4,.m4v,.mov" multiple hidden>
+        <b>Arraste aqui os vídeos .avi</b><br>ou clique para escolher (pode selecionar vários de uma vez).
+        <span class="small">Um .mp4 já pronto vai direto para o resumo dos melhores momentos.</span>
       </label>
     </div>
 
@@ -122,11 +123,23 @@
       <div class="row"><a class="btn hidden" id="baixar">Baixar o MP4</a><a class="btn" href="https://studio.youtube.com/" target="_blank" rel="noopener">Abrir o YouTube Studio ↗</a></div>
     </div>
 
-    <div class="card hidden" id="card-resumo">
+    <div class="card" id="card-resumo">
       <h2 style="margin-top:0">Resumo dos melhores momentos</h2>
       <p class="small muted" style="margin-top:0">Gera um MP4 curto só com os lances: no <b>futebol</b>, os momentos de comemoração (pelo som);
         na <b>bike</b>, os trechos de maior velocidade (pelo GPX do Strava). Você confere as miniaturas e escolhe o que entra —
         ou marque "Gerar o resumo junto" na conversão para ele sair automaticamente, num arquivo separado. Para a bike, escolha o GPX antes de converter.</p>
+      <div class="opcoes" style="margin-bottom:12px">
+        <label class="field">Vídeo
+          <select id="rs-fonte">
+            <option value="lista">Os .avi da lista acima</option>
+            <option value="mp4">Um vídeo MP4 já pronto</option>
+          </select>
+        </label>
+        <span id="rs-mp4-wrap" class="hidden" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <label class="btn">Escolher o MP4<input type="file" id="rs-mp4" accept=".mp4,.m4v,.mov,video/mp4,video/quicktime" hidden></label>
+          <span class="small muted" id="rs-mp4-info">Ex.: um vídeo que você já juntou aqui antes, ou do celular.</span>
+        </span>
+      </div>
       <div class="opcoes">
         <label class="field">Tipo
           <select id="rs-tipo">
@@ -175,7 +188,8 @@
   <script src="../assets/auth.js?v=20261115a" data-root="../" data-protect></script>
   <script src="../assets/vendor/mp4-muxer-5.2.2.js"></script>
   <script src="avi.js?v=20261125b"></script>
-  <script src="app.js?v=20261127b"></script>
-  <script src="resumo.js?v=20261127b"></script>
+  <script src="mp4.js?v=20261128a"></script>
+  <script src="app.js?v=20261128a"></script>
+  <script src="resumo.js?v=20261128a"></script>
 </body>
 </html>

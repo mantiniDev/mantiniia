@@ -180,7 +180,12 @@ AAC), pronto para o YouTube. **Nada é enviado ao servidor**: tudo roda no naveg
     em que a velocidade do GPS mais se parece com o vento/movimento do vídeo (correlação). Opcional: velocidade escrita
     no vídeo. Sem GPX, os trechos são estimados pelo vento e pelo movimento.
   - Montagem: relê só os arquivos que têm lance e codifica só esses quadros; o áudio de cada lance é alinhado ao
-    primeiro quadro dele.
+    primeiro quadro dele. Quadro JPEG que não decodifica é trocado pelo anterior (não encurta o lance).
+  - "Gerar o resumo junto" (quadro Converter): o destino do resumo é pedido no clique e ele sai ao fim da conversão.
+  - **De um MP4 já pronto** (`videos/mp4.js`): lê o índice (moov) de MP4/MOV não fragmentado — H.264, HEVC, VP9 ou AV1,
+    com AAC, MP3 ou Opus — e decodifica com WebCodecs. Análise: todo o som e só os quadros-chave (reduzidos na placa
+    de vídeo antes de ler). Montagem: de cada lance, decodifica a partir do quadro-chave anterior e reamostra para a
+    taxa de quadros fixa. Um .mp4 solto na área de arrastar vai direto para o resumo.
 
 ## E-mail diário
 
