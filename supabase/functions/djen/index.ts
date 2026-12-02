@@ -67,6 +67,9 @@ async function buscarOab(oab: Oab): Promise<Item[]> {
     const q = new URLSearchParams({
       numeroOab: oab.numero, ufOab: oab.uf, dataDisponibilizacaoInicio: dia(inicio), dataDisponibilizacaoFim: dia(fim),
       itensPorPagina: '100', pagina: String(pagina),
+      // o servidor do DJEN guarda a resposta de cada consulta idêntica: sem isto, uma busca feita antes de as
+      // publicações do dia entrarem continuaria devolvendo "nenhuma" por horas. O marcador torna cada consulta única.
+      _: String(Date.now()),
     });
     const r = await buscarComRetentativa(`${API}?${q}`);
     if (r.status === 429) throw new LimiteAtingido('limite de consultas do DJEN atingido; continua na próxima busca');
