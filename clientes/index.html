@@ -221,6 +221,17 @@
           </div>
           <div class="prev" id="ct-prev" style="margin-top:8px"></div>
         </fieldset>
+        <fieldset style="border:1px solid var(--line);border-radius:10px;padding:10px 12px">
+          <legend class="small">Atraso no pagamento (opcional)</legend>
+          <div class="row">
+            <label class="field" style="width:130px">Multa (%)<input id="ct-multa" inputmode="decimal" placeholder="ex.: 2"></label>
+            <label class="field" style="width:150px">Juros de mora (%)<input id="ct-juros" inputmode="decimal" placeholder="ex.: 1"></label>
+            <label class="field">Período dos juros<select id="ct-juros-per"><option value="mes">ao mês (conta por dia de atraso)</option><option value="dia">ao dia</option></select></label>
+            <label class="field">Correção monetária<select id="ct-correcao"><option value="">Nenhuma</option><option value="ipca">IPCA</option><option value="inpc">INPC</option><option value="igpm">IGP-M</option></select></label>
+          </div>
+          <button type="button" id="ct-clausula" class="mini" style="margin:6px 0">Usar cláusula padrão: multa 2% + juros 1% ao mês + IPCA</button><br>
+          <small class="muted">Nas parcelas vencidas: correção pelo índice do Banco Central (mês do vencimento até o mês anterior ao pagamento, com o último índice divulgado) e, sobre o valor corrigido, multa uma vez + juros simples proporcionais aos dias de atraso. O valor original fica guardado; o atualizado é calculado na hora.</small>
+        </fieldset>
         <label class="field">Observações<input id="ct-obs" placeholder="opcional (ex.: cláusulas, reajuste)"></label>
         <label class="field" id="ct-arquivo-wrap">Anexar o contrato (opcional)<input id="ct-arquivo" type="file" multiple accept=".pdf,.doc,.docx,.odt,.jpg,.jpeg,.png,.heic,.webp"><small>PDF, Word ou foto, até 50 MB cada. Dá para anexar depois também.</small></label>
         <label class="small hidden" id="ct-status-wrap" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ct-encerrado"> Contrato encerrado</label>
@@ -249,6 +260,7 @@
     <form method="dialog" id="form-receber">
       <h2 style="margin-top:0">Registrar recebimento</h2>
       <p class="small muted" id="rc-desc"></p>
+      <div class="prev hidden" id="rc-enc" style="margin-bottom:10px"></div>
       <div class="stack">
         <div class="row">
           <label class="field">Data do pagamento<input id="rc-data" type="date" required></label>
@@ -334,6 +346,6 @@
   <script src="../assets/config.js"></script>
   <script src="../assets/auth.js?v=20261115a" data-root="../" data-protect data-sistema="clientes"></script>
   <script src="../assets/export.js"></script>
-  <script src="app.js?v=20261123d"></script>
+  <script src="app.js?v=20261209a"></script>
 </body>
 </html>

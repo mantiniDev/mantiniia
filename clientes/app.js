@@ -101,6 +101,68 @@
     return `<span class="pill ${n <= 7 ? 'breve' : ''}">em ${n} dia${n === 1 ? '' : 's'}</span>`;
   }
 
+  // ---------- encargos por atraso (multa uma vez + juros simples de mora, ao mês pro rata die ou ao dia) ----------
+  const centavos = (v) => Math.round(v * 100) / 100;
+  const diasEntre = (de, ate) => Math.round((new Date(ate + 'T12:00:00') - new Date(de + 'T12:00:00')) / 864e5);
+  // índices de correção monetária — séries públicas do Banco Central (SGS), variação % mensal
+  const INDICES = { ipca: { serie: 433, nome: 'IPCA' }, inpc: { serie: 188, nome: 'INPC' }, igpm: { serie: 189, nome: 'IGP-M' } };
+  const indices = {};   // chave → Map('AAAA-MM' → % do mês)
+  const MESES_CURTOS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+  const mesTxt = (ym) => `${MESES_CURTOS[+ym.slice(5, 7) - 1]}/${ym.slice(0, 4)}`;
+  async function carregarIndice(k) {
+    const chave = 'mantini.indice.' + k;
+    try {
+      const c = JSON.parse(localStorage.getItem(chave) || 'null');
+      if (c && Date.now() - c.em < 12 * 3600e3) { indices[k] = new Map(c.dados); return; }
+    } catch { /* cache inválido */ }
+    try {
+      const r = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${INDICES[k].serie}/dados?formato=json&dataInicial=01/01/2015`);
+      if (!r.ok) throw new Error('BCB ' + r.status);
+      const dados = (await r.json()).map((x) => [x.data.slice(6, 10) + '-' + x.data.slice(3, 5), Number(x.valor)]);
+      indices[k] = new Map(dados);
+      localStorage.setItem(chave, JSON.stringify({ em: Date.now(), dados }));
+    } catch (e) { console.warn('índice não carregado', k, e); }
+  }
+  const proxMes = (ym) => { const [a, m] = ym.split('-').map(Number); return m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, '0')}`; };
+  /** Fator acumulado do mês do vencimento até o mês anterior ao do pagamento (só meses já divulgados). */
+  function fatorCorrecao(k, venc, ate) {
+    const serie = indices[k]; if (!serie) return null;
+    let fator = 1, ultimo = null, faltou = false;
+    for (let m = venc.slice(0, 7); m < ate.slice(0, 7); m = proxMes(m)) {
+      if (!serie.has(m)) { faltou = true; break; }
+      fator *= 1 + serie.get(m) / 100; ultimo = m;
+    }
+    return { fator: Math.max(1, fator), ultimo, faltou };
+  }
+  /**
+   * Valor da parcela atualizado até a data (padrão hoje): correção monetária pelo índice do contrato e, sobre o valor
+   * corrigido, multa (uma vez) e juros simples de mora — ao mês pro rata die (dias/30) ou ao dia.
+   * null = sem encargos (em dia, paga ou contrato sem multa, juros nem correção).
+   */
+  function encargos(p, ct, ate = hoje()) {
+    if (!ct || p.pago_em) return null;
+    const multaPct = Number(ct.multa_pct || 0), jurosPct = Number(ct.juros_pct || 0), idx = ct.correcao || null;
+    const dias = diasEntre(p.vencimento, ate);
+    if (dias <= 0 || (!multaPct && !jurosPct && !idx)) return null;
+    const v = Number(p.valor);
+    const fc = idx ? fatorCorrecao(idx, p.vencimento, ate) : null;
+    const correcao = fc ? centavos(v * (fc.fator - 1)) : 0;
+    const base = v + correcao;
+    const multa = centavos(base * multaPct / 100);
+    const juros = centavos(base * jurosPct / 100 * (ct.juros_periodo === 'dia' ? dias : dias / 30));
+    return { dias, correcao, multa, juros, total: centavos(base + multa + juros),
+      indice: idx ? INDICES[idx].nome : null, indiceAte: fc?.ultimo || null, indiceFaltou: !!fc?.faltou, indiceIndisponivel: !!idx && !fc };
+  }
+  const regraEncargos = (ct) => [Number(ct?.multa_pct) ? `multa ${pct(ct.multa_pct)}` : '',
+    Number(ct?.juros_pct) ? `juros ${pct(ct.juros_pct)} ${ct.juros_periodo === 'dia' ? 'ao dia' : 'ao mês'}` : '',
+    ct?.correcao ? `correção ${INDICES[ct.correcao].nome}` : ''].filter(Boolean).join(' + ');
+  const pct = (v) => String(+Number(v).toFixed(4)).replace('.', ',') + '%';
+  const encTexto = (e) => `${e.dias} dia${e.dias === 1 ? '' : 's'} de atraso: ` + [e.indice ? `correção ${e.indice} ${moeda(e.correcao)}` +
+      (e.indiceIndisponivel ? ' (índice não carregado)' : e.indiceAte ? ` (até ${mesTxt(e.indiceAte)}${e.indiceFaltou ? ', último divulgado' : ''})` : ' (sem mês completo ainda)') : '',
+    `multa ${moeda(e.multa)}`, `juros ${moeda(e.juros)}`].filter(Boolean).join(' + ');
+  const valorComEnc = (p, ct) => { const e = encargos(p, ct);
+    return e && e.total > Number(p.valor) + 0.004 ? `${moeda(p.valor)}<div class="small" style="color:var(--danger);white-space:nowrap" title="${esc(encTexto(e))}">atualizado ${moeda(e.total)}</div>` : moeda(p.valor); };
+
   // ===================== Estado =====================
   let clientes = [], processos = [], temProcessos = false, emitente = null, usuario = null;
   let atual = null, contratos = [], vinculos = [];
@@ -146,14 +208,14 @@
   });
 
   // parcelas com contrato e cliente (para painel e aba Parcelas)
-  const SEL_PARC = '*, contratos!inner(id, descricao, categoria, cliente_id, status, clientes!inner(id, nome, telefone))';
+  const SEL_PARC = '*, contratos!inner(id, descricao, categoria, cliente_id, status, multa_pct, juros_pct, juros_periodo, correcao, clientes!inner(id, nome, telefone))';
   function linhaParcela(p, comCliente = true) {
     const ct = p.contratos, cl = ct?.clientes;
     return `<tr data-parc="${p.id}">
       <td style="white-space:nowrap">${brDate(p.vencimento)}</td>
       ${comCliente ? `<td><a href="#/c/${cl.id}">${esc(cl.nome)}</a></td>` : ''}
       <td>${esc(ct?.descricao || '')}${p.descricao ? `<div class="small muted">${esc(p.descricao)}</div>` : ''}</td>
-      <td class="num">${moeda(p.pago_em ? p.valor_pago : p.valor)}</td>
+      <td class="num">${p.pago_em ? moeda(p.valor_pago) : valorComEnc(p, ct)}</td>
       <td>${situacao(p)}</td>
       <td class="actions">${acoesParcela(p, cl)}</td></tr>`;
   }
@@ -179,7 +241,9 @@
     const doMes = abertas.filter((p) => p.vencimento.startsWith(mes) && p.vencimento >= h);
     const recMes = pg.data.filter((p) => p.pago_em.startsWith(mes));
     const soma = (l, k = 'valor') => l.reduce((t, p) => t + Number(p[k] || 0), 0);
-    $('r-vencidas').textContent = moeda(soma(venc)); $('r-vencidas-q').textContent = `${venc.length} parcela(s)`;
+    const vencAtual = venc.reduce((t, p) => t + (encargos(p, p.contratos)?.total ?? Number(p.valor)), 0);
+    $('r-vencidas').textContent = moeda(soma(venc));
+    $('r-vencidas-q').textContent = `${venc.length} parcela(s)` + (vencAtual - soma(venc) > 0.004 ? ` · atualizado ${moeda(vencAtual)}` : '');
     $('r-mes').textContent = moeda(soma(doMes)); $('r-mes-q').textContent = `${doMes.length} parcela(s) até o fim do mês`;
     $('r-recebido-mes').textContent = moeda(soma(recMes, 'valor_pago')); $('r-recebido-mes-q').textContent = `${recMes.length} recebimento(s)`;
     $('r-recebido-ano').textContent = moeda(soma(pg.data, 'valor_pago')); $('r-recebido-ano-q').textContent = `${pg.data.length} recebimento(s) em ${ano}`;
@@ -285,11 +349,14 @@
   function cobrar(p) {
     const cl = p.contratos?.clientes || atual;
     const n = diasAte(p.vencimento);
-    const cat = p.contratos?.categoria || contratos.find((c) => c.id === p.contrato_id)?.categoria || '';
+    const ctx = contratos.find((c) => c.id === p.contrato_id) || p.contratos;
+    const cat = p.contratos?.categoria || ctx?.categoria || '';
+    const enc = encargos(p, ctx?.multa_pct != null ? ctx : p.contratos);
     const oQue = !cat || /honor/i.test(cat) ? 'da parcela de honorários' : 'da parcela';
     const msg = `Olá, ${cl.nome.split(' ')[0]}! Tudo bem? Passando para lembrar ${oQue} de ${moeda(p.valor)}` +
       ` (${p.contratos?.descricao || contratos.find((c) => c.id === p.contrato_id)?.descricao || 'contrato'})` +
       (n < 0 ? `, vencida em ${brDate(p.vencimento)}.` : n === 0 ? ', que vence hoje.' : `, com vencimento em ${brDate(p.vencimento)}.`) +
+      (enc ? ` Atualizado até hoje${enc.correcao ? ` (correção ${enc.indice}, multa e juros` : ' (multa e juros'} pelo atraso de ${enc.dias} dia${enc.dias === 1 ? '' : 's'}), o valor é ${moeda(enc.total)}.` : '') +
       (emitente?.chave_pix ? ` Chave PIX: ${emitente.chave_pix}.` : '') + ' Obrigado!';
     const url = waLink(cl.telefone, msg);
     if (!url) return toast('Cadastre o telefone do cliente para enviar pelo WhatsApp.', true);
@@ -330,7 +397,9 @@
     $('c-contratado').textContent = moeda(todas.reduce((t, p) => t + Number(p.pago_em ? p.valor_pago : p.valor), 0));
     $('c-recebido').textContent = moeda(soma(todas.filter((p) => p.pago_em), 'valor_pago'));
     $('c-areceber').textContent = moeda(soma(todas.filter((p) => !p.pago_em)));
-    $('c-vencido').textContent = moeda(soma(todas.filter((p) => !p.pago_em && p.vencimento < h)));
+    const vencidas = contratos.flatMap((k) => k.parcelas.filter((p) => !p.pago_em && p.vencimento < h).map((p) => ({ p, k })));
+    const vOrig = vencidas.reduce((t, x) => t + Number(x.p.valor), 0), vAtual = vencidas.reduce((t, x) => t + (encargos(x.p, x.k)?.total ?? Number(x.p.valor)), 0);
+    $('c-vencido').innerHTML = moeda(vOrig) + (vAtual - vOrig > 0.004 ? `<div class="small" style="font-size:13px;font-weight:600">atualizado ${moeda(vAtual)}</div>` : '');
     // contratos
     $('c-contratos').innerHTML = contratos.map((k) => {
       const n = k.parcelas.length, maxN = Math.max(0, ...k.parcelas.map((p) => p.numero || 0));
@@ -338,13 +407,13 @@
           <td class="small">${maxN > 1 ? `${p.numero}/${maxN}` : ''}</td>
           <td style="white-space:nowrap">${brDate(p.vencimento)}</td>
           <td>${esc(p.descricao || '')}${p.pago_em ? `<div class="small muted">${FORMAS[p.forma] || ''}${p.observacao ? ' · ' + esc(p.observacao) : ''}</div>` : ''}</td>
-          <td class="num">${moeda(p.valor)}${p.pago_em && Number(p.valor_pago) !== Number(p.valor) ? `<div class="small muted">recebido ${moeda(p.valor_pago)}</div>` : ''}</td>
+          <td class="num">${p.pago_em ? moeda(p.valor) : valorComEnc(p, k)}${p.pago_em && Number(p.valor_pago) !== Number(p.valor) ? `<div class="small muted">recebido ${moeda(p.valor_pago)}</div>` : ''}</td>
           <td>${situacao(p)}</td>
           <td class="actions">${acoesParcela(p, atual)}${p.pago_em ? '' : ' <button data-pact="editar">Editar</button> <button class="danger" data-pact="del">×</button>'}</td></tr>`).join('');
       return `<div class="contrato ${k.status}" data-contrato="${k.id}">
         <div class="head">
           <div><h3>${esc(k.descricao)} <span class="pill tipo-ct">${esc(k.categoria)}</span> <span class="pill">${TIPOS[k.tipo]}</span>${k.status === 'encerrado' ? ' <span class="pill">encerrado</span>' : ''}</h3>
-            <div class="meta">Contrato de ${brDate(k.data_contrato)}${k.valor_total != null ? ' · ' + moeda(k.valor_total) : ''}${k.percentual_exito != null ? ` · êxito ${String(k.percentual_exito).replace('.', ',')}%` : ''}${k.processo_id ? ` · processo <a href="../processos/#/p/${k.processo_id}">${esc(procTxt(k.processo_id) || 'abrir')}</a>` : ''}${k.observacoes ? ' · ' + esc(k.observacoes) : ''}</div></div>
+            <div class="meta">Contrato de ${brDate(k.data_contrato)}${k.valor_total != null ? ' · ' + moeda(k.valor_total) : ''}${k.percentual_exito != null ? ` · êxito ${String(k.percentual_exito).replace('.', ',')}%` : ''}${k.processo_id ? ` · processo <a href="../processos/#/p/${k.processo_id}">${esc(procTxt(k.processo_id) || 'abrir')}</a>` : ''}${regraEncargos(k) ? ' · atraso: ' + esc(regraEncargos(k)) : ''}${k.observacoes ? ' · ' + esc(k.observacoes) : ''}</div></div>
           <div class="row"><button class="mini" data-cact="parcela">+ Parcela</button><button class="mini" data-cact="editar">Editar</button><button class="mini danger" data-cact="del">×</button></div>
         </div>
         <div class="anexos">📎 ${k.contratos_anexos.map((a) => `<span class="anexo" data-anexo="${a.id}"><a href="#" data-aact="ver" title="Abrir">${esc(a.nome)}</a> <small class="muted">${fmtTam(a.tamanho)}</small>
@@ -368,7 +437,7 @@
       const a = k.contratos_anexos.find((x) => x.id === ax.closest('[data-anexo]').dataset.anexo);
       return acaoAnexo(ax.dataset.aact, a);
     }
-    if (ev.target.closest('button[data-pact]')) return acaoParcela(ev, () => contratos.flatMap((k) => k.parcelas.map((p) => ({ ...p, contratos: { descricao: k.descricao, categoria: k.categoria, clientes: atual } }))));
+    if (ev.target.closest('button[data-pact]')) return acaoParcela(ev, () => contratos.flatMap((k) => k.parcelas.map((p) => ({ ...p, contratos: { descricao: k.descricao, categoria: k.categoria, multa_pct: k.multa_pct, juros_pct: k.juros_pct, juros_periodo: k.juros_periodo, correcao: k.correcao, clientes: atual } }))));
     const b = ev.target.closest('button[data-cact]'); if (!b) return;
     const k = contratos.find((x) => x.id === b.closest('[data-contrato]').dataset.contrato);
     if (b.dataset.cact === 'editar') return abrirContrato(k);
@@ -460,6 +529,10 @@
     $('ct-proc-wrap').classList.toggle('hidden', !temProcessos);
     $('ct-valor').value = valorTxt(k?.valor_total); $('ct-perc').value = k?.percentual_exito != null ? String(k.percentual_exito).replace('.', ',') : '';
     $('ct-mensal').value = ''; $('ct-n').value = 1; $('ct-venc').value = hoje(); $('ct-obs').value = k?.observacoes || '';
+    $('ct-multa').value = Number(k?.multa_pct) ? String(+k.multa_pct).replace('.', ',') : '';
+    $('ct-juros').value = Number(k?.juros_pct) ? String(+k.juros_pct).replace('.', ',') : '';
+    $('ct-juros-per').value = k?.juros_periodo || 'mes';
+    $('ct-correcao').value = k?.correcao || '';
     $('ct-gerar').classList.toggle('hidden', !!k);
     $('ct-arquivo').value = ''; $('ct-arquivo-wrap').classList.toggle('hidden', !!k);
     $('ct-status-wrap').classList.toggle('hidden', !k); $('ct-encerrado').checked = k?.status === 'encerrado';
@@ -490,6 +563,7 @@
   }
   ['ct-tipo', 'ct-valor', 'ct-mensal', 'ct-n', 'ct-venc'].forEach((id) => $(id).addEventListener('input', ajustarContrato));
   $('c-novo-contrato').addEventListener('click', () => abrirContrato(null));
+  $('ct-clausula').addEventListener('click', () => { $('ct-multa').value = '2'; $('ct-juros').value = '1'; $('ct-juros-per').value = 'mes'; $('ct-correcao').value = 'ipca'; });
   $('form-contrato').addEventListener('submit', async (ev) => {
     if (ev.submitter?.value !== 'ok') return;
     ev.preventDefault();
@@ -503,7 +577,9 @@
     if (tipo === 'mensal' && plano.length) valor = Math.round(plano.reduce((t, p) => t + p.valor, 0) * 100) / 100;
     if (!editCt && tipo !== 'exito' && !plano.length && !confirm('Nenhuma parcela será gerada (falta valor ou vencimento). Salvar assim mesmo?')) return;
     const row = { categoria: $('ct-cat').value.trim() || 'Honorários advocatícios', descricao: $('ct-desc').value.trim(), tipo, data_contrato: $('ct-data').value, processo_id: proc?.id || null,
-      valor_total: valor ?? (editCt?.tipo === 'mensal' ? editCt.valor_total : null), percentual_exito: perc, observacoes: $('ct-obs').value.trim() || null };
+      valor_total: valor ?? (editCt?.tipo === 'mensal' ? editCt.valor_total : null), percentual_exito: perc, observacoes: $('ct-obs').value.trim() || null,
+      multa_pct: lerValor($('ct-multa').value) || 0, juros_pct: lerValor($('ct-juros').value) || 0, juros_periodo: $('ct-juros-per').value, correcao: $('ct-correcao').value || null };
+    if ([row.multa_pct, row.juros_pct].some((x) => Number.isNaN(x) || x < 0 || x > 100)) return toast('Confira a multa e os juros (em %, entre 0 e 100).', true);
     if (editCt) row.status = $('ct-encerrado').checked ? 'encerrado' : 'ativo';
     const { data, error } = editCt ? await sb.from('contratos').update(row).eq('id', editCt.id).select().single()
       : await sb.from('contratos').insert({ ...row, cliente_id: atual.id }).select().single();
@@ -545,16 +621,30 @@
   function abrirReceber(p) {
     rcParc = p;
     $('rc-desc').textContent = `${p.contratos?.clientes?.nome || atual?.nome || ''} — ${p.contratos?.descricao || ''} · ${moeda(p.valor)}, vencimento ${brDate(p.vencimento)}`;
-    $('rc-data').value = hoje(); $('rc-data').max = hoje(); $('rc-valor').value = valorTxt(p.valor); $('rc-obs').value = '';
+    $('rc-data').value = hoje(); $('rc-data').max = hoje(); $('rc-obs').value = '';
+    rcValorEditado = false; rcAtualizar();
     $('dlg-receber').showModal();
   }
+  let rcValorEditado = false;
+  const ctDe = (p) => contratos.find((c) => c.id === p.contrato_id) || p.contratos;
+  function rcAtualizar() {
+    const e = encargos(rcParc, ctDe(rcParc), $('rc-data').value || hoje());
+    $('rc-enc').classList.toggle('hidden', !e);
+    if (e) $('rc-enc').innerHTML = `Valor original ${moeda(rcParc.valor)} · ${esc(encTexto(e))} (${esc(regraEncargos(ctDe(rcParc)))}) → <b>${moeda(e.total)}</b>` +
+      (e.indiceIndisponivel ? `<div style="color:var(--danger);margin-top:4px">⚠️ Não foi possível buscar o ${esc(e.indice)} no Banco Central agora; a correção monetária ficou de fora. Recarregue a página e tente de novo.</div>` : '');
+    if (!rcValorEditado) $('rc-valor').value = valorTxt(e ? e.total : rcParc.valor);
+  }
+  $('rc-data').addEventListener('input', rcAtualizar);
+  $('rc-valor').addEventListener('input', () => { rcValorEditado = true; });
   $('form-receber').addEventListener('submit', async (ev) => {
     if (ev.submitter?.value !== 'ok') return;
     ev.preventDefault();
     const valor = lerValor($('rc-valor').value);
     if (!(valor > 0)) return toast('Informe o valor recebido.', true);
+    const enc = encargos(rcParc, ctDe(rcParc), $('rc-data').value);
+    const notaEnc = enc && valor > Number(rcParc.valor) + 0.004 ? `inclui encargos de atraso — ${encTexto(enc)}` : '';
     const { error } = await sb.from('parcelas').update({ pago_em: $('rc-data').value, valor_pago: valor, forma: $('rc-forma').value,
-      observacao: $('rc-obs').value.trim() || rcParc.observacao || null }).eq('id', rcParc.id);
+      observacao: [$('rc-obs').value.trim() || rcParc.observacao, notaEnc].filter(Boolean).join(' · ') || null }).eq('id', rcParc.id);
     if (error) return fail(error);
     $('dlg-receber').close();
     toast(`Recebimento de ${moeda(valor)} registrado.`);
@@ -810,5 +900,9 @@
   });
 
   // ===================== Início =====================
-  Auth.ready.then(async ({ user }) => { usuario = user; await carregarBase(); route(); });
+  Auth.ready.then(async ({ user }) => {
+    usuario = user; await carregarBase(); route();
+    await Promise.all(Object.keys(INDICES).map(carregarIndice));
+    if (!$('dlg-receber').open) route();          // redesenha com a correção monetária já calculada
+  });
 })();
