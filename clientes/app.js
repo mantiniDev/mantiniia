@@ -109,19 +109,27 @@
   const indices = {};   // chave → Map('AAAA-MM' → % do mês)
   const MESES_CURTOS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
   const mesTxt = (ym) => `${MESES_CURTOS[+ym.slice(5, 7) - 1]}/${ym.slice(0, 4)}`;
+  let indicesProntos = false;  // false enquanto busca os índices: não mostra valor atualizado sem a correção
+  /** Busca a série no BCB (2 tentativas, 20 s cada). Falhou? Usa a última cópia guardada, mesmo antiga — nunca
+   *  deixa a correção sumir só porque o Banco Central não respondeu naquele dia. */
   async function carregarIndice(k) {
     const chave = 'mantini.indice.' + k;
-    try {
-      const c = JSON.parse(localStorage.getItem(chave) || 'null');
-      if (c && Date.now() - c.em < 12 * 3600e3) { indices[k] = new Map(c.dados); return; }
-    } catch { /* cache inválido */ }
-    try {
-      const r = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${INDICES[k].serie}/dados?formato=json&dataInicial=01/01/2015`);
-      if (!r.ok) throw new Error('BCB ' + r.status);
-      const dados = (await r.json()).map((x) => [x.data.slice(6, 10) + '-' + x.data.slice(3, 5), Number(x.valor)]);
-      indices[k] = new Map(dados);
-      localStorage.setItem(chave, JSON.stringify({ em: Date.now(), dados }));
-    } catch (e) { console.warn('índice não carregado', k, e); }
+    let c = null;
+    try { c = JSON.parse(localStorage.getItem(chave) || 'null'); } catch { /* cache inválido */ }
+    if (c && Date.now() - c.em < 12 * 3600e3) { indices[k] = new Map(c.dados); return; }
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      try {
+        const r = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.${INDICES[k].serie}/dados?formato=json&dataInicial=01/01/2015`,
+          { signal: AbortSignal.timeout(20000), cache: 'no-store' });
+        if (!r.ok) throw new Error('BCB ' + r.status);
+        const dados = (await r.json()).map((x) => [x.data.slice(6, 10) + '-' + x.data.slice(3, 5), Number(x.valor)]);
+        if (!dados.length || dados.some(([m, v]) => !/^\d{4}-\d{2}$/.test(m) || !Number.isFinite(v))) throw new Error('BCB resposta inválida');
+        indices[k] = new Map(dados);
+        localStorage.setItem(chave, JSON.stringify({ em: Date.now(), dados }));
+        return;
+      } catch (e) { console.warn('índice não carregado', k, tentativa + 1, e); }
+    }
+    if (c?.dados?.length) indices[k] = new Map(c.dados);   // cópia antiga: no máximo falta o mês mais recente
   }
   const proxMes = (ym) => { const [a, m] = ym.split('-').map(Number); return m === 12 ? `${a + 1}-01` : `${a}-${String(m + 1).padStart(2, '0')}`; };
   /** Fator acumulado do mês do vencimento até o mês anterior ao do pagamento (só meses já divulgados). */
@@ -160,7 +168,14 @@
   const encTexto = (e) => `${e.dias} dia${e.dias === 1 ? '' : 's'} de atraso: ` + [e.indice ? `correção ${e.indice} ${moeda(e.correcao)}` +
       (e.indiceIndisponivel ? ' (índice não carregado)' : e.indiceAte ? ` (até ${mesTxt(e.indiceAte)}${e.indiceFaltou ? ', último divulgado' : ''})` : ' (sem mês completo ainda)') : '',
     `multa ${moeda(e.multa)}`, `juros ${moeda(e.juros)}`].filter(Boolean).join(' + ');
-  const valorComEnc = (p, ct) => { const e = encargos(p, ct);
+  // total com parcela de contrato corrigido cujo índice não chegou: avisa em vez de mostrar um valor menor sem explicação
+  const avisoIndice = (pares) => pares.some(([p, ct]) => ct?.correcao && !indices[ct.correcao] && diasEntre(p.vencimento, hoje()) > 0)
+    ? (indicesProntos ? ' ⚠️ sem correção (Banco Central não respondeu)' : ' · atualizando…') : '';
+  const valorComEnc = (p, ct) => {
+    if (ct?.correcao && !indices[ct.correcao] && !indicesProntos && diasEntre(p.vencimento, hoje()) > 0)
+      return `${moeda(p.valor)}<div class="small muted" style="white-space:nowrap">atualizando…</div>`;
+    const e = encargos(p, ct);
+    if (e?.indiceIndisponivel) return `${moeda(p.valor)}<div class="small" style="color:var(--danger);white-space:nowrap" title="${esc(encTexto(e))}">atualizado ${moeda(e.total)} ⚠️ sem ${esc(e.indice)}</div>`;
     return e && e.total > Number(p.valor) + 0.004 ? `${moeda(p.valor)}<div class="small" style="color:var(--danger);white-space:nowrap" title="${esc(encTexto(e))}">atualizado ${moeda(e.total)}</div>` : moeda(p.valor); };
 
   // ===================== Estado =====================
@@ -243,7 +258,7 @@
     const soma = (l, k = 'valor') => l.reduce((t, p) => t + Number(p[k] || 0), 0);
     const vencAtual = venc.reduce((t, p) => t + (encargos(p, p.contratos)?.total ?? Number(p.valor)), 0);
     $('r-vencidas').textContent = moeda(soma(venc));
-    $('r-vencidas-q').textContent = `${venc.length} parcela(s)` + (vencAtual - soma(venc) > 0.004 ? ` · atualizado ${moeda(vencAtual)}` : '');
+    $('r-vencidas-q').textContent = `${venc.length} parcela(s)` + (vencAtual - soma(venc) > 0.004 ? ` · atualizado ${moeda(vencAtual)}` : '') + avisoIndice(venc.map((p) => [p, p.contratos]));
     $('r-mes').textContent = moeda(soma(doMes)); $('r-mes-q').textContent = `${doMes.length} parcela(s) até o fim do mês`;
     $('r-recebido-mes').textContent = moeda(soma(recMes, 'valor_pago')); $('r-recebido-mes-q').textContent = `${recMes.length} recebimento(s)`;
     $('r-recebido-ano').textContent = moeda(soma(pg.data, 'valor_pago')); $('r-recebido-ano-q').textContent = `${pg.data.length} recebimento(s) em ${ano}`;
@@ -399,7 +414,7 @@
     $('c-areceber').textContent = moeda(soma(todas.filter((p) => !p.pago_em)));
     const vencidas = contratos.flatMap((k) => k.parcelas.filter((p) => !p.pago_em && p.vencimento < h).map((p) => ({ p, k })));
     const vOrig = vencidas.reduce((t, x) => t + Number(x.p.valor), 0), vAtual = vencidas.reduce((t, x) => t + (encargos(x.p, x.k)?.total ?? Number(x.p.valor)), 0);
-    $('c-vencido').innerHTML = moeda(vOrig) + (vAtual - vOrig > 0.004 ? `<div class="small" style="font-size:13px;font-weight:600">atualizado ${moeda(vAtual)}</div>` : '');
+    $('c-vencido').innerHTML = moeda(vOrig) + (vAtual - vOrig > 0.004 ? `<div class="small" style="font-size:13px;font-weight:600">atualizado ${moeda(vAtual)}${esc(avisoIndice(vencidas.map((x) => [x.p, x.k])))}</div>` : '');
     // contratos
     $('c-contratos').innerHTML = contratos.map((k) => {
       const n = k.parcelas.length, maxN = Math.max(0, ...k.parcelas.map((p) => p.numero || 0));
@@ -903,6 +918,7 @@
   Auth.ready.then(async ({ user }) => {
     usuario = user; await carregarBase(); route();
     await Promise.all(Object.keys(INDICES).map(carregarIndice));
+    indicesProntos = true;
     if (!$('dlg-receber').open) route();          // redesenha com a correção monetária já calculada
   });
 })();

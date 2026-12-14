@@ -120,7 +120,8 @@ Dados no Supabase (tabelas `processos`, `andamentos`, `documentos`, `audiencias`
   conta (admin) apaga os arquivos.
 - **Atraso (por contrato):** multa (%), juros de mora simples (% ao mês, proporcional aos dias, ou % ao dia) e
   correção monetária (IPCA, INPC ou IGP-M, séries públicas do Banco Central/SGS lidas pelo navegador e guardadas por
-  12 h). A correção acumula do mês do vencimento até o mês anterior ao pagamento (último índice divulgado); multa e
+  12 h; se o Banco Central não responder, usa a última cópia guardada — o valor não cai por falha do BCB — e, sem
+  cópia nenhuma, o valor aparece com o aviso "⚠️ sem correção"). A correção acumula do mês do vencimento até o mês anterior ao pagamento (último índice divulgado); multa e
   juros incidem sobre o valor corrigido. Botão "cláusula padrão" (multa 2% + juros 1% a.m. + IPCA). O valor original
   fica guardado; o atualizado aparece nas parcelas, no painel, na cobrança pelo WhatsApp e é sugerido no "Recebido"
   (recalcula pela data do pagamento e anota o detalhamento na parcela).
