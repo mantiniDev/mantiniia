@@ -36,6 +36,7 @@
       <form id="f-nova" class="hidden">
         <label class="field">Nova senha<input type="password" id="nova1" autocomplete="new-password" minlength="8" required></label>
         <label class="field">Repita a nova senha<input type="password" id="nova2" autocomplete="new-password" minlength="8" required></label>
+        <label class="field hidden" id="mfa-wrap">Código do autenticador<input id="mfa-cod" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
         <button class="primary" type="submit">Salvar senha</button>
       </form>
 
@@ -107,6 +108,20 @@
     $('f-nova').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       if ($('nova1').value !== $('nova2').value) return msg('As senhas não conferem.', true);
+      // Conta com autenticador: o Supabase só troca a senha numa sessão confirmada com o código (aal2).
+      const { data: nivel } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (nivel && nivel.nextLevel === 'aal2' && nivel.currentLevel !== 'aal2') {
+        const cod = $('mfa-cod').value.trim();
+        if (!/^\d{6}$/.test(cod)) {
+          $('mfa-wrap').classList.remove('hidden'); $('mfa-cod').focus();
+          return msg('Sua conta usa autenticador: digite o código de 6 dígitos do app e clique em Salvar senha.', true);
+        }
+        const { data: fat } = await sb.auth.mfa.listFactors();
+        const f = (fat?.totp || []).find((x) => x.status === 'verified');
+        if (!f) return msg('Autenticador não encontrado. Peça ao administrador para zerá-lo.', true);
+        const { error: e2 } = await sb.auth.mfa.challengeAndVerify({ factorId: f.id, code: cod });
+        if (e2) { $('mfa-cod').value = ''; return msg(e2.code === 'mfa_verification_failed' || /invalid/i.test(e2.message) ? 'Código do autenticador inválido ou vencido. Tente o código atual.' : 'Não foi possível confirmar o autenticador: ' + e2.message, true); }
+      }
       const { error } = await sb.auth.updateUser({ password: $('nova1').value, data: { trocar_senha: false } });
       if (error) return msg(/different from the old/i.test(error.message) ? 'A nova senha precisa ser diferente da anterior.' : traduz(error), true);
       msg('Senha alterada. Redirecionando…'); setTimeout(() => (location.href = trocando ? next : '../'), 1200);
