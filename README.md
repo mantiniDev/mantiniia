@@ -6,7 +6,7 @@ Produção de sistemas e conteúdos digitais — mostruário dos projetos, publi
   em cartões com a imagem oficial de cada um (`assets/projetos/`).
 - **Ferramentas sob medida** (público): apresenta o serviço de ferramentas internas para qualquer ramo, sem exemplos,
   com contato por WhatsApp e e-mail.
-- **Ferramentas internas** (só aparecem com login): in_clock, Processos, Clientes, Kit LGPD e Juntar vídeos. Ficam num `<template id="tpl-ferramentas">`
+- **Ferramentas internas** (só aparecem com login): in_clock, Processos, Clientes, Kit LGPD, Estudos e Juntar vídeos. Ficam num `<template id="tpl-ferramentas">`
   em `index.html`, que só é montado na página depois do login.
 
 Tudo é **HTML + CSS + JavaScript puro**, sem build. O acesso às ferramentas exige **login (e-mail e senha)**,
@@ -27,6 +27,7 @@ assets/sistemas/    ícones dos sistemas (emblema padrão + símbolo central)
 clientes/           sistema Clientes (clientes, contratos de honorários, parcelas, recibo em PDF)
 videos/             Juntar vídeos (AVI MJPEG da câmera de ação → um MP4 H.264, tudo no navegador)
 lgpd/               Kit LGPD (inventário das operações de tratamento por empresa; catalogo.js = bases legais e modelos)
+estudos/            Estudos (plano de estudos para concurso; modelos.js = conteúdo provável da ANPD 2026)
 assets/icon.svg     emblema (favicon, topo); logo-quadrado.svg = como o original; logo.svg = emblema + nome
 assets/logo-antigo.jpg  logo original (referência); PNG: icon-512/192 (app, redes), favicon-32, emblema-512
 ferramentas/gerar_icones.py  gera todos os SVG do logo e dos sistemas; exportar_png.js gera os PNG
@@ -156,6 +157,33 @@ Para consultoria: cada **empresa atendida** tem o seu inventário das operaçõe
   por operação).
 
 Tabelas `organizacoes` e `tratamentos`, com RLS (dono + acesso ao sistema "lgpd") e gatilho que confere o dono.
+
+### Estudos (`/estudos/`)
+
+Plano de estudos para concurso (primeiro plano: **ANPD 2026 — Especialista em Regulação e Proteção de Dados**, Cebraspe).
+
+- **Plano:** nome, banca, cargo, data da prova (contagem regressiva), meta de horas por semana e dias de estudo.
+  Vários planos por pessoa (troca no topo).
+- **Edital:** disciplinas (bloco, peso, nº de itens) e tópicos. Cada tópico tem situação (○ não estudado → ◐ estudando →
+  ✓ visto), domínio de 0 a 5 estrelas, anotações e o tempo estudado nele. Começa por um **modelo** (`estudos/modelos.js`,
+  conteúdo provável enquanto o edital não sai) ou por **Importar edital**: cola o texto do Cebraspe
+  (`DISCIPLINA: 1 item. 2 item. 2.1 subitem…`), com prévia antes de gravar. Os números só valem em sequência (1, 2, 2.1,
+  2.2, 3…), para não confundir "Lei 8.112 de 1990" com um item; "CONHECIMENTOS BÁSICOS/ESPECÍFICOS" vira o bloco. Também
+  aceita `# Disciplina` + um tópico por linha. Disciplina com o mesmo nome só recebe os tópicos novos (nada é apagado).
+- **Hoje:** dias até a prova, horas na semana × meta, meta do dia, % do edital visto e % de acerto (30 dias).
+  **Sugestão do dia**: a meta semanal é dividida por peso × quanto falta dominar (disciplina com tudo visto pesa menos);
+  mostra as 3 disciplinas mais atrasadas na semana com o próximo tópico.
+- **Cronômetro** (disciplina, tópico, tipo: teoria, questões, revisão, lei seca, videoaula): continua contando com a aba
+  fechada (fica no navegador); ao encerrar, lança a sessão com questões/acertos e pode marcar o tópico.
+- **Revisões espaçadas:** tópico marcado como visto → revisão em 1, 7, 15, 30, 60 e 90 dias. "Difícil" volta para 1 dia
+  e baixa o domínio; "Fácil" pula um intervalo e sobe o domínio.
+- **Simulados:** itens, certas e erradas (também por disciplina); **nota líquida do Cebraspe = certas − erradas**, com
+  gráfico da evolução.
+- **Desempenho:** horas por semana (10 semanas) × meta e quadro por disciplina (edital visto, domínio, horas, acertos).
+- Planilha **.xlsx** (Edital, Sessões, Simulados, Por disciplina).
+
+Tabelas `estudo_planos`, `estudo_disciplinas`, `estudo_topicos`, `estudo_sessoes` e `estudo_simulados`, com RLS (dono +
+acesso ao sistema "estudos") e gatilho que confere que tudo aponta para registros do mesmo usuário.
 
 ### Juntar vídeos (`/videos/`)
 

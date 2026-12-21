@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Estudos — mantini.ia.br</title>
+  <link rel="stylesheet" href="../assets/base.css?v=20261116a">
+  <link rel="icon" href="../assets/sistemas/estudos.svg?v=20261221">
+  <style>
+    .head { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .head h1 { margin: 0; font-size: 21px; }
+    .head .sub { font-size: 13px; color: var(--muted); }
+    .resumo { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .resumo .card { margin: 0; }
+    .resumo span { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+    .resumo b { font-size: 24px; font-variant-numeric: tabular-nums; }
+    .resumo small { display: block; color: var(--muted); font-size: 12px; }
+    .duas { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    @media (max-width: 900px) { .duas { grid-template-columns: 1fr; } }
+    .barra { height: 7px; border-radius: 999px; background: var(--line); overflow: hidden; min-width: 70px; flex: 1; }
+    .barra i { display: block; height: 100%; background: var(--accent); }
+    .barra.ok i { background: var(--ok); }
+    .linha-barra { display: flex; align-items: center; gap: 8px; }
+    .tabela-wrap { overflow-x: auto; }
+    td.num, th.num { white-space: nowrap; }
+    .pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; background: var(--line); color: var(--muted); white-space: nowrap; }
+    .pill.visto { background: #dcfce7; color: #166534; }
+    .pill.estudando { background: #fef3c7; color: #92400e; }
+    .pill.atraso { background: #fee2e2; color: #b91c1c; font-weight: 600; }
+    @media (prefers-color-scheme: dark) { .pill.visto { background: #14351f; color: #86efac; } .pill.estudando { background: #42300f; color: #fcd34d; } .pill.atraso { background: #4c1d1d; color: #fca5a5; } }
+    /* cronômetro */
+    .crono { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+    .crono .tempo { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .02em; min-width: 170px; }
+    .crono .tempo.on { color: var(--ok); } .crono .tempo.pause { color: var(--warn); }
+    .crono select { max-width: 100%; }
+    .sugestao { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+    .sugestao:last-child { border-bottom: 0; }
+    .sugestao .t { flex: 1; min-width: 0; }
+    .sugestao .t b { display: block; }
+    .sugestao .t span { font-size: 13px; color: var(--muted); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* edital */
+    details.disc { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 10px; }
+    details.disc > summary { list-style: none; cursor: pointer; padding: 12px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    details.disc > summary::-webkit-details-marker { display: none; }
+    details.disc > summary .nome { font-weight: 600; flex: 1; min-width: 180px; }
+    details.disc > summary .nome small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+    details.disc > summary .linha-barra { width: 180px; }
+    details.disc[open] > summary { border-bottom: 1px solid var(--line); }
+    .topicos { padding: 4px 8px 10px; }
+    .topico { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 8px; }
+    .topico:hover { background: var(--accent-soft); }
+    .topico .st { width: 26px; height: 26px; padding: 0; border-radius: 50%; font-size: 13px; line-height: 1; }
+    .topico .st.visto { background: var(--ok); border-color: var(--ok); color: #fff; }
+    .topico .st.estudando { background: var(--warn); border-color: var(--warn); color: #fff; }
+    .topico .tt { cursor: pointer; }
+    .topico .tt .n { color: var(--muted); font-size: 12px; margin-right: 4px; font-variant-numeric: tabular-nums; }
+    .topico .tt.sub { padding-left: 18px; }
+    .topico .extra { font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .estrelas { white-space: nowrap; cursor: pointer; font-size: 15px; letter-spacing: -1px; user-select: none; }
+    .estrelas i { font-style: normal; color: var(--line); }
+    .estrelas i.on { color: #f59e0b; }
+    @media (max-width: 640px) { .topico { grid-template-columns: 30px minmax(0, 1fr) auto; } .topico .extra { display: none; } }
+    .acoes-disc { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 8px 0; }
+    .acoes-disc button { padding: 5px 12px; font-size: 13px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 14px; }
+    .toolbar .grow { flex: 1; min-width: 180px; }
+    /* gráficos simples */
+    .barras { display: flex; align-items: flex-end; gap: 6px; height: 150px; padding-top: 8px; }
+    .barras .col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 4px; min-width: 0; }
+    .barras .col i { display: block; width: 100%; max-width: 42px; background: var(--accent); border-radius: 6px 6px 0 0; min-height: 2px; position: relative; }
+    .barras .col i.ok { background: var(--ok); }
+    .barras .col span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .barras .col b { font-size: 11px; font-variant-numeric: tabular-nums; }
+    .vazio { color: var(--muted); padding: 10px 0; }
+    textarea { font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg); color: var(--text); width: 100%; box-sizing: border-box; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; }
+    .form-grid .full { grid-column: 1 / -1; }
+    .dias label { display: inline-flex; gap: 4px; align-items: center; margin-right: 10px; font-size: 14px; color: var(--text); }
+    dialog.largo { width: min(820px, 96vw); }
+    dialog.medio { width: min(560px, 96vw); }
+    .previa { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+    .previa h4 { margin: 10px 0 4px; font-size: 14px; }
+    .previa ol { margin: 0; padding-left: 20px; }
+    .rev-botoes { display: flex; gap: 6px; flex-wrap: wrap; }
+    .rev-botoes button { padding: 5px 12px; font-size: 13px; }
+    .boas-vindas { max-width: 720px; margin: 6vh auto; }
+    .modelo-btn { display: block; width: 100%; text-align: left; border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; height: auto; }
+    .modelo-btn b { display: block; font-size: 16px; }
+    .modelo-btn span { font-size: 13px; color: var(--muted); }
+    #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; display: none; z-index: 10; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="../"><img src="../assets/icon.svg?v=20261121" width="28" height="28" alt=""><span>mantini<span class="ia">.ia</span><span class="tld">.br</span></span></a><span class="sep">/</span><a href="#hoje" class="sys-name"><img src="../assets/sistemas/estudos.svg?v=20261221" width="28" height="28" alt="">Estudos</a>
+    <span class="spacer"></span>
+    <span id="user-slot"></span>
+  </header>
+
+  <main>
+    <!-- ============ SEM PLANO ============ -->
+    <section id="view-inicio" class="hidden">
+      <div class="card boas-vindas">
+        <h2 style="font-size:20px">Plano de estudos</h2>
+        <p class="muted">Monte o plano a partir do edital: disciplinas com peso, tópicos para marcar, cronômetro, revisões espaçadas (1, 7, 15, 30 e 60 dias), simulados no formato do Cebraspe e o quanto falta até a prova.</p>
+        <div id="lista-modelos-inicio"></div>
+        <button class="modelo-btn" id="btn-plano-branco"><b>Plano em branco</b><span>Crie as disciplinas à mão ou cole o conteúdo programático do edital.</span></button>
+      </div>
+    </section>
+
+    <!-- ============ COM PLANO ============ -->
+    <section id="view-plano" class="hidden">
+      <div class="head">
+        <div>
+          <h1 id="plano-nome">—</h1>
+          <div class="sub" id="plano-sub"></div>
+        </div>
+        <label class="field" id="troca-plano-wrap">Plano<select id="troca-plano"></select></label>
+      </div>
+
+      <nav class="tabs" id="abas">
+        <button data-aba="hoje" class="active">📅 Hoje</button>
+        <button data-aba="edital">📚 Edital</button>
+        <button data-aba="revisoes">🔁 Revisões <span id="n-rev" class="badge hidden"></span></button>
+        <button data-aba="sessoes">⏱️ Sessões</button>
+        <button data-aba="simulados">📝 Simulados</button>
+        <button data-aba="desempenho">📈 Desempenho</button>
+        <button data-aba="config">⚙️ Plano</button>
+      </nav>
+
+      <!-- HOJE -->
+      <div id="aba-hoje" class="aba">
+        <div class="resumo" id="resumo"></div>
+        <div class="card">
+          <h2>Cronômetro</h2>
+          <div class="crono">
+            <div class="tempo" id="crono-tempo">00:00:00</div>
+            <label class="field grow" style="flex:1;min-width:180px">Disciplina<select id="crono-disc"></select></label>
+            <label class="field" style="flex:2;min-width:200px">Tópico<select id="crono-top"></select></label>
+            <label class="field">Tipo<select id="crono-tipo"></select></label>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button class="ok" id="crono-iniciar">▶ Iniciar</button>
+            <button class="warn hidden" id="crono-pausar">⏸ Pausar</button>
+            <button class="primary hidden" id="crono-encerrar">■ Encerrar e lançar</button>
+            <button class="hidden" id="crono-descartar">Descartar</button>
+            <span class="spacer" style="flex:1"></span>
+            <button id="btn-lancar">+ Lançar estudo à mão</button>
+          </div>
+        </div>
+        <div class="duas">
+          <div class="card">
+            <h2>Sugestão para hoje</h2>
+            <p class="small muted" id="sug-meta"></p>
+            <div id="sugestoes"></div>
+          </div>
+          <div class="card">
+            <h2>Revisões de hoje</h2>
+            <div id="rev-hoje"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- EDITAL -->
+      <div id="aba-edital" class="aba hidden">
+        <div class="toolbar">
+          <div class="grow"><b id="edital-resumo"></b><div class="small muted">Clique na bolinha para marcar: ○ não estudado → ◐ estudando → ✓ visto (agenda a 1ª revisão para amanhã). As estrelas são o seu domínio do assunto.</div></div>
+          <label class="field">Buscar<input id="q-topico" placeholder="tópico…"></label>
+          <label class="field">Mostrar<select id="f-status"><option value="">Todos</option><option value="pendente">Não estudados</option><option value="estudando">Estudando</option><option value="visto">Vistos</option></select></label>
+        </div>
+        <div class="row" style="margin-bottom:14px">
+          <button class="primary" id="btn-nova-disc">+ Disciplina</button>
+          <button id="btn-importar">📋 Importar edital (colar texto)</button>
+          <button id="btn-modelo">Carregar modelo</button>
+          <button id="btn-expandir">Abrir/fechar todas</button>
+        </div>
+        <div id="lista-disc"></div>
+      </div>
+
+      <!-- REVISÕES -->
+      <div id="aba-revisoes" class="aba hidden">
+        <div class="card">
+          <h2>Revisões espaçadas</h2>
+          <p class="small muted">Cada tópico marcado como visto entra no ciclo: 1 dia → 7 → 15 → 30 → 60 → 90 dias. "Difícil" volta para o começo, "Fácil" pula um intervalo e aumenta o domínio.</p>
+          <div class="tabela-wrap"><table>
+            <thead><tr><th>Quando</th><th>Tópico</th><th>Disciplina</th><th class="num">Revisão</th><th>Domínio</th><th>Como foi?</th></tr></thead>
+            <tbody id="rev-body"></tbody>
+          </table></div>
+        </div>
+      </div>
+
+      <!-- SESSÕES -->
+      <div id="aba-sessoes" class="aba hidden">
+        <div class="toolbar">
+          <label class="field">Período<select id="f-periodo"><option value="7">Últimos 7 dias</option><option value="30" selected>Últimos 30 dias</option><option value="90">Últimos 90 dias</option><option value="0">Tudo</option></select></label>
+          <label class="field">Disciplina<select id="f-disc"></select></label>
+          <div class="grow small muted" id="sess-total"></div>
+          <button id="btn-lancar2">+ Lançar estudo</button>
+          <button id="btn-xlsx">⬇ Planilha (.xlsx)</button>
+        </div>
+        <div class="card tabela-wrap">
+          <table>
+            <thead><tr><th>Data</th><th>Disciplina / tópico</th><th>Tipo</th><th class="num">Tempo</th><th class="num">Questões</th><th class="num">Acertos</th><th></th></tr></thead>
+            <tbody id="sess-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- SIMULADOS -->
+      <div id="aba-simulados" class="aba hidden">
+        <div class="toolbar">
+          <div class="grow small muted">No Cebraspe (certo/errado), cada item errado anula um certo: <b>nota líquida = certas − erradas</b>. Deixar em branco não desconta.</div>
+          <button class="primary" id="btn-novo-sim">+ Simulado</button>
+        </div>
+        <div class="card" id="sim-grafico-card"><h2>Evolução da nota líquida (%)</h2><div class="barras" id="sim-grafico"></div></div>
+        <div class="card tabela-wrap">
+          <table>
+            <thead><tr><th>Data</th><th>Simulado</th><th class="num">Itens</th><th class="num">Certas</th><th class="num">Erradas</th><th class="num">Branco</th><th class="num">Líquida</th><th class="num">%</th><th></th></tr></thead>
+            <tbody id="sim-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- DESEMPENHO -->
+      <div id="aba-desempenho" class="aba hidden">
+        <div class="card"><h2>Horas por semana (meta: <span id="meta-semana"></span>)</h2><div class="barras" id="graf-semanas"></div></div>
+        <div class="card tabela-wrap">
+          <h2>Por disciplina</h2>
+          <table>
+            <thead><tr><th>Disciplina</th><th class="num">Peso</th><th>Edital visto</th><th class="num">Domínio médio</th><th class="num">Horas (7 dias)</th><th class="num">Horas (total)</th><th class="num">Questões</th><th class="num">Acertos</th></tr></thead>
+            <tbody id="desemp-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- CONFIG -->
+      <div id="aba-config" class="aba hidden">
+        <div class="card">
+          <h2>Dados do plano</h2>
+          <form id="form-plano" class="form-grid">
+            <label class="field full">Nome do plano<input id="pl-nome" required maxlength="160"></label>
+            <label class="field">Banca<input id="pl-banca" maxlength="80"></label>
+            <label class="field">Cargo<input id="pl-cargo" maxlength="160"></label>
+            <label class="field">Data da prova<input id="pl-data" type="date"></label>
+            <label class="field">Meta de horas por semana<input id="pl-horas" type="number" min="0" max="120" step="0.5"></label>
+            <div class="field full">Dias de estudo<div class="dias" id="pl-dias"></div></div>
+            <label class="field full">Observações<textarea id="pl-obs" rows="3"></textarea></label>
+            <div class="full row"><button class="primary" type="submit">Salvar</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Outros planos</h2>
+          <div class="row">
+            <button id="btn-novo-plano">+ Novo plano</button>
+            <button id="btn-xlsx2">⬇ Exportar tudo (.xlsx)</button>
+            <span style="flex:1"></span>
+            <button class="danger" id="btn-excluir-plano">Excluir este plano</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- lançar sessão -->
+  <dialog id="dlg-sessao" class="medio">
+    <form method="dialog" id="form-sessao">
+      <h2 style="margin-top:0" id="sess-titulo">Lançar estudo</h2>
+      <div class="form-grid">
+        <label class="field">Data<input id="se-data" type="date" required></label>
+        <label class="field">Tempo<input id="se-tempo" required placeholder="1h30, 90m, 1:30"></label>
+        <label class="field">Tipo<select id="se-tipo"></select></label>
+        <label class="field full">Disciplina<select id="se-disc"></select></label>
+        <label class="field full">Tópico<select id="se-top"></select></label>
+        <label class="field">Questões feitas<input id="se-q" type="number" min="0" step="1"></label>
+        <label class="field">Acertos<input id="se-a" type="number" min="0" step="1"></label>
+        <label class="field" id="se-marcar-wrap">Marcar o tópico como<select id="se-marcar"><option value="">(não mudar)</option><option value="estudando">Estudando</option><option value="visto">Visto (agenda revisão)</option></select></label>
+        <label class="field full">Observação<input id="se-obs" maxlength="300"></label>
+      </div>
+      <div class="actions"><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <!-- disciplina -->
+  <dialog id="dlg-disc" class="medio">
+    <form method="dialog" id="form-disc">
+      <h2 style="margin-top:0" id="disc-titulo">Disciplina</h2>
+      <div class="form-grid">
+        <label class="field full">Nome<input id="di-nome" required maxlength="160"></label>
+        <label class="field">Bloco<input id="di-bloco" list="blocos" maxlength="80" placeholder="Conhecimentos gerais"></label>
+        <label class="field">Peso (1 a 10)<input id="di-peso" type="number" min="0.5" max="10" step="0.5" required></label>
+        <label class="field">Itens na prova<input id="di-q" type="number" min="0" step="1"></label>
+        <label class="field full">Tópicos (um por linha — acrescenta aos que já existem)<textarea id="di-topicos" rows="6" placeholder="Princípios (art. 6º)&#10;Hipóteses legais (art. 7º)"></textarea></label>
+      </div>
+      <datalist id="blocos"><option value="Conhecimentos gerais"><option value="Conhecimentos específicos"></datalist>
+      <div class="actions"><button type="button" class="danger" id="di-excluir" style="margin-right:auto">Excluir disciplina</button><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <!-- tópico -->
+  <dialog id="dlg-top" class="medio">
+    <form method="dialog" id="form-top">
+      <h2 style="margin-top:0">Tópico</h2>
+      <div class="form-grid">
+        <label class="field">Nº<input id="to-num" maxlength="12" style="max-width:100px"></label>
+        <label class="field full">Título<textarea id="to-titulo" rows="2" required maxlength="600"></textarea></label>
+        <label class="field">Situação<select id="to-status"><option value="pendente">Não estudado</option><option value="estudando">Estudando</option><option value="visto">Visto</option></select></label>
+        <label class="field">Domínio (0 a 5)<input id="to-dom" type="number" min="0" max="5" step="1"></label>
+        <label class="field">Próxima revisão<input id="to-rev" type="date"></label>
+        <label class="field full">Anotações (material, artigos, onde parei…)<textarea id="to-notas" rows="4" maxlength="4000"></textarea></label>
+        <div class="full small muted" id="to-info"></div>
+      </div>
+      <div class="actions"><button type="button" class="danger" id="to-excluir" style="margin-right:auto">Excluir</button><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <!-- importar edital -->
+  <dialog id="dlg-importar" class="largo">
+    <form method="dialog" id="form-importar">
+      <h2 style="margin-top:0">Importar conteúdo programático</h2>
+      <p class="small muted" style="margin-top:0">Cole o trecho do edital. Formato do Cebraspe: <code>LÍNGUA PORTUGUESA: 1 Compreensão de textos. 2 Ortografia. 2.1 …</code> — cada disciplina em maiúsculas seguida de dois-pontos, itens numerados. Também aceita uma linha <code># Disciplina</code> seguida de um tópico por linha.</p>
+      <textarea id="imp-texto" rows="9" placeholder="Cole aqui o conteúdo programático…"></textarea>
+      <div class="row" style="margin:10px 0">
+        <label class="small"><input type="checkbox" id="imp-juntar"> juntar subitens (2.1, 2.2…) ao item principal</label>
+        <label class="field">Peso padrão<input id="imp-peso" type="number" min="0.5" max="10" step="0.5" value="1" style="width:90px"></label>
+      </div>
+      <div class="previa" id="imp-previa"><span class="muted">A prévia aparece aqui.</span></div>
+      <p class="small muted">Disciplina com o mesmo nome de uma que já existe recebe só os tópicos novos. Nada é apagado.</p>
+      <div class="actions"><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok" id="imp-ok" disabled>Importar</button></div>
+    </form>
+  </dialog>
+
+  <!-- simulado -->
+  <dialog id="dlg-sim" class="largo">
+    <form method="dialog" id="form-sim">
+      <h2 style="margin-top:0">Simulado</h2>
+      <div class="form-grid">
+        <label class="field full">Nome<input id="si-nome" required maxlength="160" placeholder="Simulado 1 — ANPD"></label>
+        <label class="field">Data<input id="si-data" type="date" required></label>
+        <label class="field">Itens<input id="si-total" type="number" min="1" step="1" required></label>
+        <label class="field">Certas<input id="si-certas" type="number" min="0" step="1" required></label>
+        <label class="field">Erradas<input id="si-erradas" type="number" min="0" step="1" required></label>
+        <label class="field">Tempo (min)<input id="si-min" type="number" min="1" step="1"></label>
+      </div>
+      <details style="margin-top:12px"><summary class="small">Por disciplina (opcional — os totais acima são somados daqui se preenchidos)</summary>
+        <div class="tabela-wrap"><table><thead><tr><th>Disciplina</th><th class="num">Itens</th><th class="num">Certas</th><th class="num">Erradas</th></tr></thead><tbody id="si-disc"></tbody></table></div>
+      </details>
+      <label class="field" style="margin-top:10px">Observação<input id="si-obs" maxlength="300"></label>
+      <p class="small" id="si-calc"></p>
+      <div class="actions"><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Salvar</button></div>
+    </form>
+  </dialog>
+
+  <!-- modelos -->
+  <dialog id="dlg-modelos" class="medio">
+    <h2 style="margin-top:0">Carregar modelo</h2>
+    <p class="small muted">Acrescenta as disciplinas e os tópicos do modelo a este plano (as que já existem com o mesmo nome recebem só os tópicos novos).</p>
+    <div id="lista-modelos"></div>
+    <div class="actions"><button type="button" id="modelos-fechar">Cancelar</button></div>
+  </dialog>
+
+  <div id="toast" role="status"></div>
+
+  <script src="../assets/vendor/supabase-2.119.0.js"></script>
+  <script src="../assets/config.js"></script>
+  <script src="../assets/auth.js?v=20261115a" data-root="../" data-protect data-sistema="estudos"></script>
+  <script src="../assets/export.js"></script>
+  <script src="modelos.js?v=20261221a"></script>
+  <script src="app.js?v=20261221a"></script>
+</body>
+</html>

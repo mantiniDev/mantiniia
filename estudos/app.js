@@ -1,0 +1,754 @@
+// Estudos — plano de estudos para concursos: edital (disciplinas e tópicos), cronômetro, sugestão do dia,
+// revisões espaçadas, simulados (nota líquida do Cebraspe) e desempenho.
+// Dados no Supabase (tabelas estudo_*, protegidas por RLS e pelo acesso ao sistema "estudos").
+(function () {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const sb = Auth.sb;
+
+  // ===================== Utilitários =====================
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hoje = () => iso(new Date());
+  const addDias = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return iso(d); };
+  const diasEntre = (a, b) => Math.round((Date.parse(b + 'T12:00:00') - Date.parse(a + 'T12:00:00')) / 864e5);
+  const brDate = (s) => (s ? s.slice(0, 10).split('-').reverse().join('/') : '—');
+  const brCurta = (s) => (s ? s.slice(8, 10) + '/' + s.slice(5, 7) : '');
+  const inicioSemana = (s) => addDias(s, -((new Date(s + 'T12:00:00').getDay() + 6) % 7));
+  const fmtMin = (m) => { m = Math.round(m || 0); const h = Math.floor(m / 60), r = m % 60; return h ? `${h}h${pad(r)}` : `${r} min`; };
+  const fmtH = (m) => (Math.round((m || 0) / 6) / 10).toLocaleString('pt-BR') + ' h';
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const soma = (arr, f) => arr.reduce((t, x) => t + (f(x) || 0), 0);
+  function parseTempo(s) {
+    s = String(s || '').trim().toLowerCase().replace(',', '.');
+    let m = s.match(/^(\d+):(\d{1,2})$/);
+    if (m) return +m[1] * 60 + +m[2];
+    m = s.match(/^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+)\s*(?:m|min)?)?$/);
+    if (m && (m[1] || m[2])) return Math.round((+m[1] || 0) * 60 + (+m[2] || 0));
+    return NaN;
+  }
+  let toastTimer;
+  function toast(msg, isErr) {
+    const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+    t.style.background = isErr ? 'var(--danger)' : 'var(--text)';
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.style.display = 'none'), isErr ? 6000 : 2800);
+  }
+  const fail = (e) => { console.error(e); toast('Erro: ' + (e.message || e), true); };
+  async function todos(fn) {          // lê tudo, de 1000 em 1000 (limite do Supabase por consulta)
+    const out = [];
+    for (let de = 0; ; de += 1000) {
+      const { data, error } = await fn().range(de, de + 999);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < 1000) return out;
+    }
+  }
+
+  const TIPOS = { teoria: 'Teoria', questoes: 'Questões', revisao: 'Revisão', lei: 'Lei seca', video: 'Videoaula', simulado: 'Simulado' };
+  const STATUS = { pendente: 'Não estudado', estudando: 'Estudando', visto: 'Visto' };
+  const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const INTERV = [1, 7, 15, 30, 60, 90];   // revisões espaçadas (dias)
+  const LS_PLANO = 'mantini.estudos.plano', LS_TIMER = 'mantini.estudos.timer.v1';
+  const MODELOS = window.ModelosEstudo || [];
+
+  // ===================== Estado =====================
+  let planos = [], plano = null, discs = [], tops = [], sess = [], sims = [];
+  let aba = 'hoje';
+  const abertas = new Set();
+  const discPor = (id) => discs.find((d) => d.id === id);
+  const topPor = (id) => tops.find((t) => t.id === id);
+  const topsDe = (id) => tops.filter((t) => t.disciplina_id === id).sort((a, b) => a.ordem - b.ordem || a.created_at.localeCompare(b.created_at));
+
+  async function carregarPlanos() {
+    const { data, error } = await sb.from('estudo_planos').select('*').order('created_at');
+    if (error) throw error;
+    planos = data;
+  }
+  async function carregarPlano(id) {
+    plano = planos.find((p) => p.id === id) || planos[0];
+    localStorage.setItem(LS_PLANO, plano.id);
+    discs = await todos(() => sb.from('estudo_disciplinas').select('*').eq('plano_id', plano.id).order('ordem').order('created_at'));
+    tops = discs.length ? await todos(() => sb.from('estudo_topicos').select('*').in('disciplina_id', discs.map((d) => d.id)).order('ordem').order('id')) : [];
+    sess = await todos(() => sb.from('estudo_sessoes').select('*').eq('plano_id', plano.id).order('data', { ascending: false }).order('created_at', { ascending: false }).order('id'));
+    sims = await todos(() => sb.from('estudo_simulados').select('*').eq('plano_id', plano.id).order('data', { ascending: false }).order('id'));
+  }
+
+  // ===================== Cálculos =====================
+  const minDisc = (id, desde) => soma(sess.filter((s) => s.disciplina_id === id && (!desde || s.data >= desde)), (s) => s.minutos);
+  const minTop = (id) => soma(sess.filter((s) => s.topico_id === id), (s) => s.minutos);
+  const domMedio = (id) => { const t = topsDe(id); return t.length ? soma(t, (x) => x.dominio) / t.length : 0; };
+  const proximoTopico = (id) => { const t = topsDe(id); return t.find((x) => x.status === 'estudando') || t.find((x) => x.status === 'pendente') || null; };
+  function diasRestantesSemana() {       // dias de estudo de hoje até domingo (inclui hoje)
+    const h = hoje(), fim = addDias(inicioSemana(h), 6); let n = 0;
+    for (let d = h; d <= fim; d = addDias(d, 1)) if ((plano.dias_semana || []).includes(new Date(d + 'T12:00:00').getDay())) n++;
+    return n;
+  }
+  // Distribuição da meta semanal: peso × (quanto falta dominar) × (ainda tem tópico por ver?)
+  function distribuicao() {
+    const meta = (+plano.horas_semana || 0) * 60, ini = inicioSemana(hoje());
+    const pesos = discs.map((d) => {
+      const t = topsDe(d.id), pend = t.filter((x) => x.status !== 'visto').length;
+      return { d, w: (+d.peso || 1) * (1 + (5 - domMedio(d.id)) / 5) * (t.length && !pend ? 0.4 : 1) };
+    });
+    const total = soma(pesos, (p) => p.w) || 1;
+    return pesos.map(({ d, w }) => { const alvo = (meta * w) / total, feito = minDisc(d.id, ini); return { d, alvo, feito, falta: Math.max(0, alvo - feito) }; });
+  }
+  const revisoesVencidas = () => tops.filter((t) => t.proxima_revisao && t.proxima_revisao <= hoje());
+
+  // ===================== Navegação =====================
+  function mostrar(view) {
+    $('view-inicio').classList.toggle('hidden', view !== 'inicio');
+    $('view-plano').classList.toggle('hidden', view !== 'plano');
+  }
+  function setAba(a) {
+    if (!document.getElementById('aba-' + a)) a = 'hoje';
+    aba = a;
+    document.querySelectorAll('#abas button').forEach((b) => b.classList.toggle('active', b.dataset.aba === a));
+    document.querySelectorAll('.aba').forEach((el) => el.classList.toggle('hidden', el.id !== 'aba-' + a));
+    render();
+  }
+  $('abas').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-aba]'); if (b) location.hash = b.dataset.aba; });
+  window.addEventListener('hashchange', () => { if (plano) setAba(location.hash.slice(1)); });
+
+  function render() {
+    if (!plano) return;
+    $('plano-nome').textContent = plano.nome;
+    const partes = [plano.banca, plano.cargo].filter(Boolean);
+    if (plano.data_prova) {
+      const n = diasEntre(hoje(), plano.data_prova);
+      partes.push(`prova em ${brDate(plano.data_prova)} (${n > 1 ? `faltam ${n} dias` : n === 1 ? 'amanhã' : n === 0 ? 'hoje' : 'já passou'})`);
+    }
+    $('plano-sub').textContent = partes.join(' · ');
+    $('troca-plano-wrap').classList.toggle('hidden', planos.length < 2);
+    $('troca-plano').innerHTML = planos.map((p) => `<option value="${p.id}" ${p.id === plano.id ? 'selected' : ''}>${esc(p.nome)}</option>`).join('');
+    const nr = revisoesVencidas().length;
+    $('n-rev').textContent = nr; $('n-rev').classList.toggle('hidden', !nr); $('n-rev').classList.toggle('on', false);
+    ({ hoje: renderHoje, edital: renderEdital, revisoes: renderRevisoes, sessoes: renderSessoes, simulados: renderSimulados, desempenho: renderDesempenho, config: renderConfig })[aba]();
+  }
+  $('troca-plano').addEventListener('change', async (ev) => { try { await carregarPlano(ev.target.value); render(); preencherCrono(); } catch (e) { fail(e); } });
+
+  // ===================== Hoje =====================
+  function renderHoje() {
+    const h = hoje(), ini = inicioSemana(h), meta = (+plano.horas_semana || 0) * 60;
+    const semana = soma(sess.filter((s) => s.data >= ini), (s) => s.minutos), doDia = soma(sess.filter((s) => s.data === h), (s) => s.minutos);
+    const vistos = tops.filter((t) => t.status === 'visto').length, estudando = tops.filter((t) => t.status === 'estudando').length;
+    const q30 = sess.filter((s) => s.data >= addDias(h, -30) && s.questoes);
+    const nq = soma(q30, (s) => s.questoes), na = soma(q30, (s) => s.acertos);
+    const faltam = plano.data_prova ? diasEntre(h, plano.data_prova) : null;
+    const diasEstudo = (plano.dias_semana || []).length || 7;
+    const restantes = diasRestantesSemana();
+    const metaHoje = restantes ? Math.max(0, meta - (semana - doDia)) / restantes : 0;
+    $('resumo').innerHTML = `
+      <div class="card"><span>Até a prova</span><b>${faltam == null ? '—' : faltam < 0 ? 'passou' : faltam + ' dias'}</b>
+        <small>${faltam == null ? 'defina a data em ⚙️ Plano' : faltam > 0 ? `≈ ${Math.round(faltam / 7)} semanas · ${fmtH((faltam / 7) * meta)} pela meta` : ''}</small></div>
+      <div class="card"><span>Esta semana</span><b>${fmtMin(semana)}</b><small>meta ${fmtH(meta)} (${pct(semana, meta)}%)</small>
+        <div class="barra ${semana >= meta ? 'ok' : ''}" style="margin-top:6px"><i style="width:${Math.min(100, pct(semana, meta))}%"></i></div></div>
+      <div class="card"><span>Hoje</span><b>${fmtMin(doDia)}</b><small>${restantes && (plano.dias_semana || []).includes(new Date().getDay()) ? `meta de hoje ≈ ${fmtMin(metaHoje)}` : `dia de folga no plano (${diasEstudo} dias/semana)`}</small></div>
+      <div class="card"><span>Edital visto</span><b>${pct(vistos, tops.length)}%</b><small>${vistos} de ${tops.length} tópicos · ${estudando} estudando</small></div>
+      <div class="card"><span>Acertos (30 dias)</span><b>${nq ? pct(na, nq) + '%' : '—'}</b><small>${nq ? `${na} de ${nq} questões` : 'lance questões nas sessões'}</small></div>`;
+
+    // sugestão do dia
+    const faltaHoje = Math.max(0, metaHoje - doDia);
+    const dist = distribuicao().filter((x) => x.falta > 0.5).sort((a, b) => b.falta - a.falta).slice(0, 3);
+    const totFalta = soma(dist, (x) => x.falta) || 1;
+    $('sug-meta').textContent = !discs.length ? '' : faltaHoje > 0
+      ? `Faltam ≈ ${fmtMin(faltaHoje)} para a meta de hoje. A divisão segue o peso de cada disciplina e o quanto você ainda não domina.`
+      : 'Meta de hoje cumprida. Se quiser seguir, estas são as disciplinas mais atrasadas na semana.';
+    $('sugestoes').innerHTML = !discs.length
+      ? '<div class="vazio">Cadastre as disciplinas na aba 📚 Edital (ou carregue o modelo).</div>'
+      : dist.map((x) => {
+        const t = proximoTopico(x.d.id);
+        const min = Math.max(25, Math.round(((faltaHoje || 60) * x.falta / totFalta) / 5) * 5);
+        return `<div class="sugestao"><div class="t"><b>${esc(x.d.nome)}</b><span>${t ? esc((t.numero ? t.numero + ' ' : '') + t.titulo) : 'todos os tópicos vistos — revise ou faça questões'}</span>
+          <span>semana: ${fmtMin(x.feito)} de ${fmtMin(x.alvo)} · sugestão: ${fmtMin(min)}</span></div>
+          <button class="ok" data-estudar="${x.d.id}" data-top="${t ? t.id : ''}">▶ Estudar</button></div>`;
+      }).join('') || '<div class="vazio">Semana em dia em todas as disciplinas. 🎉</div>';
+
+    const rv = revisoesVencidas().sort((a, b) => a.proxima_revisao.localeCompare(b.proxima_revisao));
+    $('rev-hoje').innerHTML = rv.slice(0, 8).map((t) => linhaRevisaoCurta(t)).join('')
+      + (rv.length > 8 ? `<p class="small"><a href="#revisoes">ver todas (${rv.length})</a></p>` : '')
+      || '<div class="vazio">Nenhuma revisão para hoje.</div>';
+  }
+  function linhaRevisaoCurta(t) {
+    const d = discPor(t.disciplina_id), atraso = diasEntre(t.proxima_revisao, hoje());
+    return `<div class="sugestao"><div class="t"><b>${esc(t.titulo)}</b><span>${esc(d?.nome || '')} · ${t.revisao_n + 1}ª revisão${atraso > 0 ? ` · <span class="pill atraso">${atraso} dia${atraso > 1 ? 's' : ''} de atraso</span>` : ''}</span></div>
+      <div class="rev-botoes">${botoesRevisao(t.id)}</div></div>`;
+  }
+  const botoesRevisao = (id) => `<button data-rev="${id}" data-r="dificil" title="Volta para 1 dia">Difícil</button><button data-rev="${id}" data-r="bom" class="ok">Bom</button><button data-rev="${id}" data-r="facil" title="Pula um intervalo">Fácil</button>`;
+  $('sugestoes').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-estudar]'); if (!b) return;
+    if (timerAtivo()) return toast('Já há um estudo no cronômetro. Encerre ou descarte antes.', true);
+    $('crono-disc').value = b.dataset.estudar; preencherTopicosCrono(); $('crono-top').value = b.dataset.top || '';
+    iniciar(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  // ===================== Cronômetro =====================
+  let timer = JSON.parse(localStorage.getItem(LS_TIMER) || 'null');
+  const timerAtivo = () => timer && (timer.inicio || timer.acumulado);
+  const salvarTimer = () => (timer ? localStorage.setItem(LS_TIMER, JSON.stringify(timer)) : localStorage.removeItem(LS_TIMER));
+  const decorrido = () => (timer ? timer.acumulado + (timer.inicio ? Date.now() - timer.inicio : 0) : 0);
+  function opcoesDisc(sel, vazio) {
+    return (vazio ? `<option value="">${vazio}</option>` : '') + discs.map((d) => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.nome)}</option>`).join('');
+  }
+  function opcoesTop(discId, sel) {
+    return '<option value="">(geral / vários tópicos)</option>' + topsDe(discId).map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${t.status === 'visto' ? '✓ ' : t.status === 'estudando' ? '◐ ' : ''}${esc((t.numero ? t.numero + ' ' : '') + t.titulo).slice(0, 120)}</option>`).join('');
+  }
+  function preencherTopicosCrono() { $('crono-top').innerHTML = opcoesTop($('crono-disc').value, timer?.top); }
+  function preencherCrono() {
+    const t = timer && timer.plano === plano?.id ? timer : null;
+    $('crono-disc').innerHTML = opcoesDisc(t?.disc || discs[0]?.id);
+    preencherTopicosCrono();
+    $('crono-tipo').innerHTML = Object.entries(TIPOS).filter(([k]) => k !== 'simulado').map(([k, v]) => `<option value="${k}" ${t?.tipo === k ? 'selected' : ''}>${v}</option>`).join('');
+    atualizarCrono();
+  }
+  function atualizarCrono() {
+    const ms = decorrido(), s = Math.floor(ms / 1000);
+    const txt = `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+    const el = $('crono-tempo'); el.textContent = txt;
+    const rodando = !!timer?.inicio, pausado = !rodando && !!timer?.acumulado;
+    el.classList.toggle('on', rodando); el.classList.toggle('pause', pausado);
+    $('crono-iniciar').classList.toggle('hidden', rodando);
+    $('crono-iniciar').textContent = pausado ? '▶ Retomar' : '▶ Iniciar';
+    $('crono-pausar').classList.toggle('hidden', !rodando);
+    $('crono-encerrar').classList.toggle('hidden', !rodando && !pausado);
+    $('crono-descartar').classList.toggle('hidden', !rodando && !pausado);
+    document.title = rodando ? `⏱ ${txt} — Estudos` : pausado ? `⏸ ${txt} — Estudos` : 'Estudos — mantini.ia.br';
+  }
+  setInterval(() => { if (timer?.inicio) atualizarCrono(); }, 1000);
+  function iniciar() {
+    if (!$('crono-disc').value) return toast('Cadastre uma disciplina primeiro (aba 📚 Edital).', true);
+    if (timer?.acumulado && !timer.inicio) timer.inicio = Date.now();
+    else timer = { plano: plano.id, inicio: Date.now(), acumulado: 0 };
+    Object.assign(timer, { plano: plano.id, disc: $('crono-disc').value, top: $('crono-top').value, tipo: $('crono-tipo').value });
+    salvarTimer(); atualizarCrono();
+  }
+  $('crono-iniciar').addEventListener('click', iniciar);
+  $('crono-pausar').addEventListener('click', () => { timer.acumulado = decorrido(); timer.inicio = null; salvarTimer(); atualizarCrono(); });
+  $('crono-descartar').addEventListener('click', () => { if (!confirm('Descartar o tempo do cronômetro?')) return; timer = null; salvarTimer(); atualizarCrono(); });
+  $('crono-encerrar').addEventListener('click', () => {
+    const min = Math.round(decorrido() / 60000);
+    if (timer.inicio) { timer.acumulado = decorrido(); timer.inicio = null; salvarTimer(); atualizarCrono(); }
+    if (min < 1) return toast('Menos de 1 minuto: nada para lançar. Retome ou descarte.', true);
+    abrirSessao(null, { data: hoje(), minutos: min, disciplina_id: timer.disc, topico_id: timer.top || null, tipo: timer.tipo, doCrono: true });
+  });
+  ['crono-disc', 'crono-top', 'crono-tipo'].forEach((id) => $(id).addEventListener('change', () => {
+    if (id === 'crono-disc') { if (timer) timer.top = ''; preencherTopicosCrono(); }
+    if (timer) { Object.assign(timer, { disc: $('crono-disc').value, top: $('crono-top').value, tipo: $('crono-tipo').value }); salvarTimer(); }
+  }));
+
+  // ===================== Sessões =====================
+  let sessaoEdit = null, sessaoDoCrono = false;
+  function abrirSessao(id, pre) {
+    const s = id ? sess.find((x) => x.id === id) : pre || { data: hoje(), tipo: 'teoria', disciplina_id: discs[0]?.id };
+    sessaoEdit = id; sessaoDoCrono = !!pre?.doCrono;
+    $('sess-titulo').textContent = id ? 'Editar estudo' : sessaoDoCrono ? 'Lançar o tempo do cronômetro' : 'Lançar estudo';
+    $('se-data').value = s.data; $('se-tempo').value = s.minutos ? fmtMin(s.minutos).replace(' min', 'm') : '';
+    $('se-tipo').innerHTML = Object.entries(TIPOS).map(([k, v]) => `<option value="${k}" ${s.tipo === k ? 'selected' : ''}>${v}</option>`).join('');
+    $('se-disc').innerHTML = opcoesDisc(s.disciplina_id, '(sem disciplina)');
+    $('se-top').innerHTML = opcoesTop(s.disciplina_id, s.topico_id);
+    $('se-q').value = s.questoes ?? ''; $('se-a').value = s.acertos ?? ''; $('se-obs').value = s.obs || '';
+    $('se-marcar').value = ''; marcarVisivel();
+    $('dlg-sessao').showModal();
+  }
+  function marcarVisivel() {
+    const t = topPor($('se-top').value);
+    $('se-marcar-wrap').classList.toggle('hidden', !t || t.status === 'visto');
+    if (t && t.status === 'pendente' && !sessaoEdit) $('se-marcar').value = 'estudando';
+  }
+  $('se-disc').addEventListener('change', () => { $('se-top').innerHTML = opcoesTop($('se-disc').value); marcarVisivel(); });
+  $('se-top').addEventListener('change', marcarVisivel);
+  $('btn-lancar').addEventListener('click', () => abrirSessao());
+  $('btn-lancar2').addEventListener('click', () => abrirSessao());
+  $('form-sessao').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    const minutos = parseTempo($('se-tempo').value);
+    if (!(minutos > 0 && minutos <= 1440)) return toast('Tempo inválido. Ex.: 1h30, 90m ou 1:30.', true);
+    const q = $('se-q').value === '' ? null : +$('se-q').value, a = $('se-a').value === '' ? null : +$('se-a').value;
+    if (a != null && q == null) return toast('Informe quantas questões fez.', true);
+    if (a != null && a > q) return toast('Os acertos não podem passar das questões feitas.', true);
+    const row = { plano_id: plano.id, data: $('se-data').value, minutos, tipo: $('se-tipo').value, disciplina_id: $('se-disc').value || null,
+      topico_id: $('se-top').value || null, questoes: q, acertos: a, obs: $('se-obs').value.trim() || null };
+    const req = sessaoEdit ? sb.from('estudo_sessoes').update(row).eq('id', sessaoEdit) : sb.from('estudo_sessoes').insert(row);
+    const { data, error } = await req.select().single();
+    if (error) return fail(error);
+    if (sessaoEdit) sess = sess.map((s) => (s.id === data.id ? data : s)); else sess.unshift(data);
+    sess.sort((x, y) => y.data.localeCompare(x.data));
+    const marcar = $('se-marcar').value, t = topPor(row.topico_id);
+    if (marcar && t && !$('se-marcar-wrap').classList.contains('hidden')) await mudarStatus(t, marcar, true);
+    if (sessaoDoCrono) { timer = null; salvarTimer(); atualizarCrono(); }
+    $('dlg-sessao').close(); toast(`Lançado: ${fmtMin(minutos)}.`); render();
+  });
+  function renderSessoes() {
+    const dias = +$('f-periodo').value, fd = $('f-disc').value;
+    $('f-disc').innerHTML = opcoesDisc(fd, 'Todas');
+    const desde = dias ? addDias(hoje(), -dias + 1) : '';
+    const l = sess.filter((s) => (!desde || s.data >= desde) && (!fd || s.disciplina_id === fd));
+    const q = soma(l, (s) => s.questoes), a = soma(l, (s) => s.acertos);
+    $('sess-total').innerHTML = `<b>${fmtMin(soma(l, (s) => s.minutos))}</b> em ${l.length} sessões${q ? ` · ${q} questões, ${pct(a, q)}% de acerto` : ''}`;
+    $('sess-body').innerHTML = l.map((s) => {
+      const d = discPor(s.disciplina_id), t = topPor(s.topico_id);
+      return `<tr><td style="white-space:nowrap">${brDate(s.data)}</td>
+        <td><b>${esc(d?.nome || '—')}</b>${t ? `<div class="small muted">${esc(t.titulo)}</div>` : ''}${s.obs ? `<div class="small muted">${esc(s.obs)}</div>` : ''}</td>
+        <td>${TIPOS[s.tipo] || s.tipo}</td><td class="num">${fmtMin(s.minutos)}</td><td class="num">${s.questoes ?? ''}</td>
+        <td class="num">${s.acertos != null && s.questoes ? `${s.acertos} (${pct(s.acertos, s.questoes)}%)` : ''}</td>
+        <td style="white-space:nowrap"><button data-edit-s="${s.id}" title="Editar">✎</button> <button class="danger" data-del-s="${s.id}" title="Excluir">✕</button></td></tr>`;
+    }).join('') || '<tr><td colspan="7" class="vazio">Nenhuma sessão no período.</td></tr>';
+  }
+  ['f-periodo', 'f-disc'].forEach((id) => $(id).addEventListener('change', renderSessoes));
+  $('sess-body').addEventListener('click', async (ev) => {
+    const e = ev.target.closest('[data-edit-s]'), d = ev.target.closest('[data-del-s]');
+    if (e) return abrirSessao(e.dataset.editS);
+    if (d && confirm('Excluir esta sessão de estudo?')) {
+      const { error } = await sb.from('estudo_sessoes').delete().eq('id', d.dataset.delS);
+      if (error) return fail(error);
+      sess = sess.filter((s) => s.id !== d.dataset.delS); render();
+    }
+  });
+
+  // ===================== Tópicos: situação, domínio e revisões =====================
+  async function atualizarTopico(t, patch) {
+    const { data, error } = await sb.from('estudo_topicos').update(patch).eq('id', t.id).select().single();
+    if (error) throw error;
+    Object.assign(t, data);
+  }
+  async function mudarStatus(t, status, silencioso) {
+    const patch = { status };
+    if (status === 'visto' && t.status !== 'visto') Object.assign(patch, { estudado_em: t.estudado_em || hoje(), revisao_n: 0, proxima_revisao: addDias(hoje(), INTERV[0]) });
+    if (status !== 'visto') Object.assign(patch, { revisao_n: 0, proxima_revisao: null });
+    try { await atualizarTopico(t, patch); if (!silencioso) render(); } catch (e) { fail(e); }
+  }
+  async function revisar(id, r) {
+    const t = topPor(id); if (!t) return;
+    let n = t.revisao_n, dom = t.dominio;
+    if (r === 'dificil') { n = 0; dom = Math.max(0, dom - 1); } else if (r === 'bom') { n += 1; dom = Math.max(dom, 2); } else { n += 2; dom = Math.min(5, Math.max(dom, 2) + 1); }
+    const prox = addDias(hoje(), r === 'dificil' ? INTERV[0] : INTERV[Math.min(n, INTERV.length - 1)]);
+    try { await atualizarTopico(t, { revisao_n: n, dominio: dom, proxima_revisao: prox }); toast(`Revisão registrada. Próxima em ${brDate(prox)}.`); render(); } catch (e) { fail(e); }
+  }
+  document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-rev]'); if (b) revisar(b.dataset.rev, b.dataset.r); });
+
+  function renderRevisoes() {
+    const h = hoje(), ate = addDias(h, 30);
+    const l = tops.filter((t) => t.proxima_revisao && t.proxima_revisao <= ate).sort((a, b) => a.proxima_revisao.localeCompare(b.proxima_revisao));
+    $('rev-body').innerHTML = l.map((t) => {
+      const n = diasEntre(h, t.proxima_revisao), d = discPor(t.disciplina_id);
+      const quando = n < 0 ? `<span class="pill atraso">${-n} dia${n < -1 ? 's' : ''} atrasada</span>` : n === 0 ? '<span class="pill estudando">hoje</span>' : n === 1 ? 'amanhã' : `${brDate(t.proxima_revisao)} <span class="small muted">(em ${n} dias)</span>`;
+      return `<tr><td style="white-space:nowrap">${quando}</td><td>${esc(t.titulo)}</td><td class="small">${esc(d?.nome || '')}</td>
+        <td class="num">${t.revisao_n + 1}ª</td><td>${estrelas(t)}</td><td><div class="rev-botoes">${botoesRevisao(t.id)}</div></td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="vazio">Nenhuma revisão nos próximos 30 dias. Marque tópicos como vistos (✓) no Edital para entrarem no ciclo.</td></tr>';
+  }
+
+  // ===================== Edital =====================
+  const estrelas = (t) => `<span class="estrelas" data-dom="${t.id}" title="Domínio: ${t.dominio} de 5">${[1, 2, 3, 4, 5].map((i) => `<i data-v="${i}" class="${i <= t.dominio ? 'on' : ''}">★</i>`).join('')}</span>`;
+  function renderEdital() {
+    const q = norm($('q-topico').value), fs = $('f-status').value;
+    const vistos = tops.filter((t) => t.status === 'visto').length;
+    $('edital-resumo').textContent = `${discs.length} disciplinas · ${tops.length} tópicos · ${vistos} vistos (${pct(vistos, tops.length)}%)`;
+    const blocos = [];
+    $('lista-disc').innerHTML = discs.map((d) => {
+      const todosT = topsDe(d.id), v = todosT.filter((t) => t.status === 'visto').length, p = pct(v, todosT.length);
+      const l = todosT.filter((t) => (!q || norm(t.titulo).includes(q)) && (!fs || t.status === fs));
+      if ((q || fs) && !l.length) return '';
+      let cab = '';
+      if (d.bloco && !blocos.includes(d.bloco)) { blocos.push(d.bloco); cab = `<h3 style="margin:18px 0 8px;font-size:14px;text-transform:uppercase;letter-spacing:.04em" class="muted">${esc(d.bloco)}</h3>`; }
+      const horas = minDisc(d.id);
+      return `${cab}<details class="disc" data-disc="${d.id}" ${abertas.has(d.id) || q || fs ? 'open' : ''}>
+        <summary><span class="nome">${esc(d.nome)}<small>peso ${(+d.peso).toLocaleString('pt-BR')}${d.questoes ? ` · ${d.questoes} itens` : ''}${horas ? ` · ${fmtMin(horas)} estudados` : ''}</small></span>
+          <span class="linha-barra"><span class="barra ${p === 100 ? 'ok' : ''}"><i style="width:${p}%"></i></span><span class="small muted">${v}/${todosT.length}</span></span></summary>
+        <div class="topicos">${l.map((t) => linhaTopico(t)).join('') || '<div class="vazio" style="padding:8px">Sem tópicos. Use "+ Tópicos".</div>'}
+          <div class="acoes-disc"><button data-add-top="${d.id}">+ Tópicos</button><button data-edit-disc="${d.id}">Editar disciplina</button>
+          <button data-mover="${d.id}" data-dir="-1" title="Subir">▲</button><button data-mover="${d.id}" data-dir="1" title="Descer">▼</button></div></div>
+      </details>`;
+    }).join('') || '<div class="card vazio">Nenhuma disciplina. Use <b>+ Disciplina</b>, <b>Importar edital</b> ou <b>Carregar modelo</b>.</div>';
+  }
+  function linhaTopico(t) {
+    const sub = (t.numero || '').includes('.');
+    const rev = t.proxima_revisao ? (t.proxima_revisao <= hoje() ? '<span class="pill atraso">revisar</span>' : `<span class="extra">rev. ${brCurta(t.proxima_revisao)}</span>`) : '<span class="extra"></span>';
+    const m = minTop(t.id);
+    const icone = t.status === 'visto' ? '✓' : t.status === 'estudando' ? '◐' : '';
+    return `<div class="topico"><button class="st ${t.status}" data-st="${t.id}" title="${STATUS[t.status]} — clique para mudar">${icone}</button>
+      <div class="tt ${sub ? 'sub' : ''}" data-top="${t.id}">${t.numero ? `<span class="n">${esc(t.numero)}</span>` : ''}${esc(t.titulo)}${t.notas ? ' <span class="small muted" title="tem anotações">📝</span>' : ''}</div>
+      ${rev}<span class="extra">${m ? fmtMin(m) : ''}</span>${estrelas(t)}</div>`;
+  }
+  $('lista-disc').addEventListener('toggle', (ev) => { const d = ev.target.closest('details.disc'); if (d) (d.open ? abertas.add(d.dataset.disc) : abertas.delete(d.dataset.disc)); }, true);
+  $('lista-disc').addEventListener('click', async (ev) => {
+    const st = ev.target.closest('[data-st]'), dom = ev.target.closest('[data-dom] i'), tt = ev.target.closest('[data-top]');
+    const add = ev.target.closest('[data-add-top]'), ed = ev.target.closest('[data-edit-disc]'), mv = ev.target.closest('[data-mover]');
+    if (st) { const t = topPor(st.dataset.st); return mudarStatus(t, { pendente: 'estudando', estudando: 'visto', visto: 'pendente' }[t.status]); }
+    if (dom) { const t = topPor(dom.parentElement.dataset.dom), v = +dom.dataset.v; try { await atualizarTopico(t, { dominio: t.dominio === v ? v - 1 : v }); render(); } catch (e) { fail(e); } return; }
+    if (tt) return abrirTopico(tt.dataset.top);
+    if (add) return abrirDisc(add.dataset.addTop, true);
+    if (ed) return abrirDisc(ed.dataset.editDisc);
+    if (mv) return moverDisc(mv.dataset.mover, +mv.dataset.dir);
+  });
+  // domínio também nas revisões
+  $('rev-body').addEventListener('click', async (ev) => {
+    const dom = ev.target.closest('[data-dom] i'); if (!dom) return;
+    const t = topPor(dom.parentElement.dataset.dom), v = +dom.dataset.v;
+    try { await atualizarTopico(t, { dominio: t.dominio === v ? v - 1 : v }); render(); } catch (e) { fail(e); }
+  });
+  ['q-topico', 'f-status'].forEach((id) => $(id).addEventListener('input', renderEdital));
+  $('btn-expandir').addEventListener('click', () => {
+    const todasAbertas = discs.every((d) => abertas.has(d.id));
+    discs.forEach((d) => (todasAbertas ? abertas.delete(d.id) : abertas.add(d.id))); renderEdital();
+  });
+  async function moverDisc(id, dir) {
+    const i = discs.findIndex((d) => d.id === id), j = i + dir;
+    if (j < 0 || j >= discs.length) return;
+    [discs[i], discs[j]] = [discs[j], discs[i]];
+    try {
+      await Promise.all(discs.map((d, k) => (d.ordem !== k ? sb.from('estudo_disciplinas').update({ ordem: k }).eq('id', d.id).then(({ error }) => { if (error) throw error; d.ordem = k; }) : null)));
+      renderEdital();
+    } catch (e) { fail(e); }
+  }
+
+  // ---- disciplina
+  let discEdit = null;
+  function abrirDisc(id, focoTopicos) {
+    const d = id ? discPor(id) : { peso: 1 };
+    discEdit = id || null;
+    $('disc-titulo').textContent = id ? (focoTopicos ? 'Acrescentar tópicos' : 'Editar disciplina') : 'Nova disciplina';
+    $('di-nome').value = d.nome || ''; $('di-bloco').value = d.bloco || ''; $('di-peso').value = d.peso ?? 1; $('di-q').value = d.questoes ?? '';
+    $('di-topicos').value = ''; $('di-excluir').classList.toggle('hidden', !id);
+    $('dlg-disc').showModal();
+    if (focoTopicos) $('di-topicos').focus();
+  }
+  $('btn-nova-disc').addEventListener('click', () => abrirDisc());
+  $('form-disc').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    const row = { nome: $('di-nome').value.trim(), bloco: $('di-bloco').value.trim() || null, peso: +$('di-peso').value || 1, questoes: $('di-q').value === '' ? null : +$('di-q').value };
+    const novos = $('di-topicos').value.split('\n').map((s) => s.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
+    try {
+      let d;
+      if (discEdit) {
+        const { data, error } = await sb.from('estudo_disciplinas').update(row).eq('id', discEdit).select().single();
+        if (error) throw error; d = discPor(discEdit); Object.assign(d, data);
+      } else {
+        const { data, error } = await sb.from('estudo_disciplinas').insert({ ...row, plano_id: plano.id, ordem: discs.length }).select().single();
+        if (error) throw error; d = data; discs.push(d);
+      }
+      if (novos.length) await inserirTopicos(d, novos.map((titulo) => ({ titulo })));
+      abertas.add(d.id); $('dlg-disc').close(); toast('Disciplina salva.'); render(); preencherCrono();
+    } catch (e) { fail(e); }
+  });
+  $('di-excluir').addEventListener('click', async () => {
+    const d = discPor(discEdit), n = topsDe(d.id).length;
+    if (!confirm(`Excluir "${d.nome}" e os ${n} tópicos dela? As sessões já lançadas continuam, sem disciplina.`)) return;
+    const { error } = await sb.from('estudo_disciplinas').delete().eq('id', d.id);
+    if (error) return fail(error);
+    discs = discs.filter((x) => x.id !== d.id); tops = tops.filter((t) => t.disciplina_id !== d.id);
+    sess.forEach((s) => { if (s.disciplina_id === d.id) { s.disciplina_id = null; s.topico_id = null; } });
+    $('dlg-disc').close(); render(); preencherCrono();
+  });
+  async function inserirTopicos(d, lista) {
+    const existentes = new Set(topsDe(d.id).map((t) => norm(t.titulo)));
+    let ordem = Math.max(-1, ...topsDe(d.id).map((t) => t.ordem)) + 1;
+    const rows = lista.filter((t) => t.titulo && !existentes.has(norm(t.titulo)) && existentes.add(norm(t.titulo)))
+      .map((t) => ({ disciplina_id: d.id, titulo: t.titulo.slice(0, 600), numero: t.numero || null, ordem: ordem++ }));
+    for (let i = 0; i < rows.length; i += 500) {
+      const { data, error } = await sb.from('estudo_topicos').insert(rows.slice(i, i + 500)).select();
+      if (error) throw error;
+      tops.push(...data);
+    }
+    return rows.length;
+  }
+  // Acrescenta disciplinas/tópicos (modelo ou edital importado); disciplina com o mesmo nome só recebe tópicos novos.
+  async function aplicarDisciplinas(lista) {
+    let nd = 0, nt = 0;
+    for (const x of lista) {
+      let d = discs.find((y) => norm(y.nome) === norm(x.nome));
+      if (!d) {
+        const { data, error } = await sb.from('estudo_disciplinas').insert({ plano_id: plano.id, nome: x.nome.slice(0, 160), bloco: x.bloco || null, peso: x.peso || 1, questoes: x.questoes ?? null, ordem: discs.length }).select().single();
+        if (error) throw error; d = data; discs.push(d); nd++;
+      }
+      nt += await inserirTopicos(d, x.topicos.map((t) => (typeof t === 'string' ? { titulo: t } : t)));
+    }
+    return { nd, nt };
+  }
+
+  // ---- tópico
+  let topEdit = null;
+  function abrirTopico(id) {
+    const t = topPor(id); topEdit = id;
+    $('to-num').value = t.numero || ''; $('to-titulo').value = t.titulo; $('to-status').value = t.status; $('to-dom').value = t.dominio;
+    $('to-rev').value = t.proxima_revisao || ''; $('to-notas').value = t.notas || '';
+    const m = minTop(t.id), ns = sess.filter((s) => s.topico_id === t.id);
+    const q = soma(ns, (s) => s.questoes), a = soma(ns, (s) => s.acertos);
+    $('to-info').textContent = [t.estudado_em ? `Visto em ${brDate(t.estudado_em)}` : '', t.revisao_n ? `${t.revisao_n} revisões feitas` : '', m ? `${fmtMin(m)} estudados` : '', q ? `${q} questões (${pct(a, q)}% de acerto)` : ''].filter(Boolean).join(' · ');
+    $('dlg-top').showModal();
+  }
+  $('form-top').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    const t = topPor(topEdit), status = $('to-status').value;
+    const patch = { numero: $('to-num').value.trim() || null, titulo: $('to-titulo').value.trim(), status, dominio: Math.max(0, Math.min(5, +$('to-dom').value || 0)), notas: $('to-notas').value.trim() || null };
+    if (status === 'visto' && t.status !== 'visto') Object.assign(patch, { estudado_em: t.estudado_em || hoje(), revisao_n: 0, proxima_revisao: addDias(hoje(), 1) });
+    if ($('to-rev').value !== (t.proxima_revisao || '')) patch.proxima_revisao = $('to-rev').value || null;
+    if (status !== 'visto' && t.status === 'visto' && !$('to-rev').value) Object.assign(patch, { revisao_n: 0, proxima_revisao: null });
+    try { await atualizarTopico(t, patch); $('dlg-top').close(); render(); } catch (e) { fail(e); }
+  });
+  $('to-excluir').addEventListener('click', async () => {
+    if (!confirm('Excluir este tópico?')) return;
+    const { error } = await sb.from('estudo_topicos').delete().eq('id', topEdit);
+    if (error) return fail(error);
+    tops = tops.filter((t) => t.id !== topEdit);
+    sess.forEach((s) => { if (s.topico_id === topEdit) s.topico_id = null; });
+    $('dlg-top').close(); render();
+  });
+
+  // ---- importar edital (texto colado)
+  function parseEdital(texto, juntar) {
+    const linhas = String(texto || '').replace(/\r/g, '').split('\n');
+    if (linhas.some((l) => /^\s*#\s*\S/.test(l))) {           // formato simples: "# Disciplina" + um tópico por linha
+      const out = []; let cur = null;
+      for (const l of linhas) {
+        if (/^\s*#/.test(l)) out.push((cur = { nome: l.replace(/^\s*#+\s*/, '').trim(), topicos: [] }));
+        else if (l.trim() && cur) cur.topicos.push({ titulo: l.trim().replace(/^[-•*]\s*/, '').replace(/^(\d+(?:\.\d+)*)\.?\s+/, ''), numero: (l.trim().match(/^(\d+(?:\.\d+)*)\.?\s+/) || [])[1] || null });
+      }
+      return out.filter((d) => d.nome && d.topicos.length);
+    }
+    // mantém as quebras de linha: um título de disciplina começa no início do texto, numa linha nova ou depois de ". " / "; "
+    const t = String(texto || '').replace(/[ \t\u00a0]+/g, ' ').trim();
+    const re = /(^|\n|[.;] )\s*([A-ZÀ-ÖØ-Þ][A-ZÀ-ÖØ-Þ0-9 ,\-–\/()ºª]{2,}?)\s*:\s/g;
+    const cabs = [];
+    let m;
+    while ((m = re.exec(t))) {
+      let nome = m[2].trim().replace(/^[\s,\-–]+|[\s,\-–]+$/g, '');
+      if ((nome.match(/[A-ZÀ-Þ]/g) || []).length < 4) continue;
+      if (/\)$/.test(nome) && !nome.includes('(')) continue;
+      cabs.push({ nome, ini: m.index + m[1].length, fim: re.lastIndex });
+      re.lastIndex -= 1;                                     // o espaço final pode abrir o próximo item
+    }
+    // títulos de bloco antes da disciplina ("CONHECIMENTOS BÁSICOS LÍNGUA PORTUGUESA" ou num trecho sem itens)
+    const BLOCO = /^(CONHECIMENTOS (?:BÁSICOS|GERAIS|ESPECÍFICOS|COMPLEMENTARES|COMUNS)(?: PARA [^:]*?CARGOS?)?)(?:\s+(.*))?$/;
+    const out = [];
+    let bloco = null;
+    cabs.forEach((c, i) => {
+      const antes = t.slice(i ? cabs[i - 1].fim : 0, c.ini);
+      const bAntes = antes.match(/CONHECIMENTOS (?:BÁSICOS|GERAIS|ESPECÍFICOS|COMPLEMENTARES|COMUNS)/g);
+      if (bAntes) bloco = tituloDisciplina(bAntes[bAntes.length - 1]);
+      let nome = c.nome;
+      const mb = nome.match(BLOCO);
+      if (mb) { bloco = tituloDisciplina(mb[1]); nome = mb[2] || ''; }
+      const corpo = t.slice(c.fim, i + 1 < cabs.length ? cabs[i + 1].ini : t.length).replace(/\s+/g, ' ')
+        .replace(/\s*CONHECIMENTOS (?:BÁSICOS|GERAIS|ESPECÍFICOS|COMPLEMENTARES|COMUNS)(?: PARA [^.]*?CARGOS?)?\s*$/, '');
+      const itens = itensNumerados(corpo, juntar);
+      if (nome && itens.length) out.push({ nome: tituloDisciplina(nome), bloco, topicos: itens });
+    });
+    return out;
+  }
+  // "Noções de Direito Administrativo" a partir de "NOÇÕES DE DIREITO ADMINISTRATIVO"
+  function tituloDisciplina(s) {
+    const peq = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'em', 'a', 'o', 'à', 'ao', 'para', 'na', 'no', 'com']);
+    const siglas = /^(LGPD|ANPD|TI|TIC|GDPR|ISO|IEC|ABNT|NBR|LAI|CF|STF|CNPD|IA|II|III|IV)$/;
+    return s.toLowerCase().split(' ').map((w, i) => {
+      const nucleo = w.replace(/[^\p{L}\d]/gu, '');
+      if (siglas.test(nucleo.toUpperCase())) return w.toUpperCase();
+      if (i && peq.has(w)) return w;
+      return w.replace(/\p{L}/u, (c) => c.toUpperCase());
+    }).join(' ');
+  }
+  function itensNumerados(corpo, juntar) {
+    const re = /(^|\s)(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+(?=\S)/g;
+    const aceitos = []; let cur = [], m;
+    while ((m = re.exec(corpo))) {
+      const p = m[2].split('.').map(Number);
+      let ok = false;
+      if (!cur.length) ok = p.length === 1 && p[0] === 1;
+      else if (p.length === cur.length + 1) ok = p.slice(0, -1).every((x, k) => x === cur[k]) && p[p.length - 1] === 1;
+      else if (p.length <= cur.length) ok = p.slice(0, -1).every((x, k) => x === cur[k]) && p[p.length - 1] === cur[p.length - 1] + 1;
+      if (ok) { aceitos.push({ numero: m[2], ini: m.index + m[1].length, fim: re.lastIndex }); cur = p; }
+    }
+    const limpar = (s) => s.trim().replace(/[\s.;,:]+$/, '');
+    if (!aceitos.length) return corpo.split(/;\s+|\.\s+(?=[A-ZÀ-Ý])/).map(limpar).filter((s) => s.length > 2).map((titulo) => ({ titulo, numero: null }));
+    const itens = aceitos.map((a, i) => ({ numero: a.numero, titulo: limpar(corpo.slice(a.fim, i + 1 < aceitos.length ? aceitos[i + 1].ini : corpo.length)) })).filter((x) => x.titulo);
+    if (!juntar) return itens;
+    const out = [];
+    for (const it of itens) {
+      const pai = out[out.length - 1];
+      if (it.numero.includes('.') && pai && it.numero.split('.')[0] === pai.numero) pai.titulo += (pai.temSub ? '; ' : ': ') + it.titulo, (pai.temSub = true);
+      else out.push({ ...it });
+    }
+    return out.map(({ numero, titulo }) => ({ numero, titulo }));
+  }
+  let importado = [];
+  function previa() {
+    importado = parseEdital($('imp-texto').value, $('imp-juntar').checked);
+    $('imp-ok').disabled = !importado.length;
+    $('imp-previa').innerHTML = importado.length
+      ? `<b>${importado.length} disciplinas · ${soma(importado, (d) => d.topicos.length)} tópicos</b>` + importado.map((d) => `<h4>${esc(d.nome)} <span class="muted small">(${d.topicos.length})</span></h4><ol>${d.topicos.slice(0, 60).map((t) => `<li style="list-style:none">${t.numero ? `<span class="muted">${esc(t.numero)}</span> ` : ''}${esc(t.titulo)}</li>`).join('')}${d.topicos.length > 60 ? '<li class="muted" style="list-style:none">…</li>' : ''}</ol>`).join('')
+      : '<span class="muted">Nada reconhecido ainda. Confira se cada disciplina está em MAIÚSCULAS seguida de dois-pontos.</span>';
+  }
+  let previaTimer;
+  $('imp-texto').addEventListener('input', () => { clearTimeout(previaTimer); previaTimer = setTimeout(previa, 250); });
+  $('imp-juntar').addEventListener('change', previa);
+  $('btn-importar').addEventListener('click', () => { $('imp-texto').value = ''; previa(); $('dlg-importar').showModal(); });
+  $('form-importar').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    const peso = +$('imp-peso').value || 1;
+    try {
+      $('imp-ok').disabled = true;
+      const r = await aplicarDisciplinas(importado.map((d) => ({ ...d, peso })));
+      $('dlg-importar').close(); toast(`Importado: ${r.nd} disciplinas novas e ${r.nt} tópicos.`); render(); preencherCrono();
+    } catch (e) { fail(e); $('imp-ok').disabled = false; }
+  });
+
+  // ---- modelos
+  const botaoModelo = (m) => `<button class="modelo-btn" data-modelo="${m.id}"><b>${esc(m.titulo)}</b><span>${esc(m.descricao)} · ${m.disciplinas.length} disciplinas, ${soma(m.disciplinas, (d) => d.topicos.length)} tópicos</span></button>`;
+  $('btn-modelo').addEventListener('click', () => { $('lista-modelos').innerHTML = MODELOS.map(botaoModelo).join(''); $('dlg-modelos').showModal(); });
+  $('modelos-fechar').addEventListener('click', () => $('dlg-modelos').close());
+  $('lista-modelos').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-modelo]'); if (!b) return;
+    const m = MODELOS.find((x) => x.id === b.dataset.modelo);
+    try { b.disabled = true; const r = await aplicarDisciplinas(m.disciplinas); $('dlg-modelos').close(); toast(`Modelo carregado: ${r.nd} disciplinas e ${r.nt} tópicos novos.`); render(); preencherCrono(); }
+    catch (e) { fail(e); b.disabled = false; }
+  });
+
+  // ===================== Simulados =====================
+  const liquida = (s) => s.certas - s.erradas;
+  function renderSimulados() {
+    $('sim-body').innerHTML = sims.map((s) => `<tr><td style="white-space:nowrap">${brDate(s.data)}</td><td><b>${esc(s.nome)}</b>${s.obs ? `<div class="small muted">${esc(s.obs)}</div>` : ''}${(s.por_disciplina || []).length ? `<div class="small muted">${s.por_disciplina.map((p) => `${esc(p.nome)}: ${p.certas - p.erradas}/${p.total}`).join(' · ')}</div>` : ''}</td>
+      <td class="num">${s.total}</td><td class="num pos">${s.certas}</td><td class="num neg">${s.erradas}</td><td class="num">${s.total - s.certas - s.erradas}</td>
+      <td class="num"><b>${liquida(s)}</b></td><td class="num">${pct(liquida(s), s.total)}%</td><td><button class="danger" data-del-sim="${s.id}" title="Excluir">✕</button></td></tr>`).join('')
+      || '<tr><td colspan="9" class="vazio">Nenhum simulado lançado.</td></tr>';
+    const ult = sims.slice(0, 12).reverse();
+    $('sim-grafico-card').classList.toggle('hidden', !ult.length);
+    $('sim-grafico').innerHTML = ult.map((s) => { const p = pct(liquida(s), s.total); return `<div class="col" title="${esc(s.nome)}"><b>${p}%</b><i class="${p >= 60 ? 'ok' : ''}" style="height:${Math.max(0, p)}%"></i><span>${brCurta(s.data)}</span></div>`; }).join('');
+  }
+  $('sim-body').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-del-sim]'); if (!b || !confirm('Excluir este simulado?')) return;
+    const { error } = await sb.from('estudo_simulados').delete().eq('id', b.dataset.delSim);
+    if (error) return fail(error);
+    sims = sims.filter((s) => s.id !== b.dataset.delSim); render();
+  });
+  $('btn-novo-sim').addEventListener('click', () => {
+    $('form-sim').reset(); $('si-data').value = hoje(); $('si-nome').value = `Simulado ${sims.length + 1}`;
+    $('si-disc').innerHTML = discs.map((d) => `<tr data-d="${d.id}"><td>${esc(d.nome)}</td>${['t', 'c', 'e'].map((k) => `<td class="num"><input type="number" min="0" step="1" data-k="${k}" style="width:80px"></td>`).join('')}</tr>`).join('');
+    calcSim(); $('dlg-sim').showModal();
+  });
+  function linhasSim() {
+    return [...$('si-disc').querySelectorAll('tr')].map((tr) => {
+      const v = (k) => +tr.querySelector(`[data-k="${k}"]`).value || 0;
+      return { disciplina_id: tr.dataset.d, nome: discPor(tr.dataset.d)?.nome, total: v('t'), certas: v('c'), erradas: v('e') };
+    }).filter((x) => x.total || x.certas || x.erradas);
+  }
+  function calcSim(ev) {
+    const l = linhasSim();
+    if (l.length && ev?.target?.closest('#si-disc')) { $('si-total').value = soma(l, (x) => x.total); $('si-certas').value = soma(l, (x) => x.certas); $('si-erradas').value = soma(l, (x) => x.erradas); }
+    const t = +$('si-total').value || 0, c = +$('si-certas').value || 0, e = +$('si-erradas').value || 0;
+    $('si-calc').innerHTML = t ? (c + e > t ? '<span class="error">Certas + erradas passam do total de itens.</span>' : `Nota líquida: <b>${c - e}</b> de ${t} (${pct(c - e, t)}%) · ${t - c - e} em branco`) : '';
+  }
+  $('form-sim').addEventListener('input', calcSim);
+  $('form-sim').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    const row = { plano_id: plano.id, nome: $('si-nome').value.trim(), data: $('si-data').value, total: +$('si-total').value, certas: +$('si-certas').value, erradas: +$('si-erradas').value,
+      minutos: +$('si-min').value || null, obs: $('si-obs').value.trim() || null, por_disciplina: linhasSim() };
+    if (row.certas + row.erradas > row.total) return toast('Certas + erradas passam do total de itens.', true);
+    const { data, error } = await sb.from('estudo_simulados').insert(row).select().single();
+    if (error) return fail(error);
+    sims.unshift(data); sims.sort((a, b) => b.data.localeCompare(a.data));
+    $('dlg-sim').close(); toast(`Simulado salvo: nota líquida ${liquida(data)}.`); render();
+  });
+
+  // ===================== Desempenho =====================
+  function renderDesempenho() {
+    const meta = (+plano.horas_semana || 0) * 60, ini = inicioSemana(hoje());
+    $('meta-semana').textContent = fmtH(meta);
+    const semanas = Array.from({ length: 10 }, (_, i) => addDias(ini, -7 * (9 - i)));
+    const vals = semanas.map((s) => soma(sess.filter((x) => x.data >= s && x.data <= addDias(s, 6)), (x) => x.minutos));
+    const max = Math.max(meta, ...vals, 1);
+    $('graf-semanas').innerHTML = semanas.map((s, i) => `<div class="col" title="semana de ${brDate(s)}"><b>${vals[i] ? fmtH(vals[i]).replace(' h', 'h') : ''}</b><i class="${vals[i] >= meta && meta ? 'ok' : ''}" style="height:${(vals[i] / max) * 100}%"></i><span>${brCurta(s)}</span></div>`).join('');
+    const d7 = addDias(hoje(), -6);
+    $('desemp-body').innerHTML = discs.map((d) => {
+      const t = topsDe(d.id), v = t.filter((x) => x.status === 'visto').length, s = sess.filter((x) => x.disciplina_id === d.id);
+      const q = soma(s, (x) => x.questoes), a = soma(s, (x) => x.acertos), p = pct(v, t.length);
+      return `<tr><td><b>${esc(d.nome)}</b></td><td class="num">${(+d.peso).toLocaleString('pt-BR')}</td>
+        <td style="min-width:140px"><div class="linha-barra"><span class="barra ${p === 100 ? 'ok' : ''}"><i style="width:${p}%"></i></span><span class="small muted">${v}/${t.length}</span></div></td>
+        <td class="num">${t.length ? domMedio(d.id).toFixed(1).replace('.', ',') : '—'}</td><td class="num">${fmtH(minDisc(d.id, d7))}</td><td class="num">${fmtH(minDisc(d.id))}</td>
+        <td class="num">${q || ''}</td><td class="num ${q && pct(a, q) < 60 ? 'neg' : ''}">${q ? pct(a, q) + '%' : ''}</td></tr>`;
+    }).join('') || '<tr><td colspan="8" class="vazio">Sem disciplinas.</td></tr>';
+  }
+
+  // ===================== Plano (config) =====================
+  function renderConfig() {
+    $('pl-nome').value = plano.nome; $('pl-banca').value = plano.banca || ''; $('pl-cargo').value = plano.cargo || '';
+    $('pl-data').value = plano.data_prova || ''; $('pl-horas').value = plano.horas_semana; $('pl-obs').value = plano.observacoes || '';
+    $('pl-dias').innerHTML = DIAS.map((n, i) => `<label><input type="checkbox" value="${i}" ${(plano.dias_semana || []).includes(i) ? 'checked' : ''}> ${n}</label>`).join('');
+  }
+  $('form-plano').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const row = { nome: $('pl-nome').value.trim(), banca: $('pl-banca').value.trim() || null, cargo: $('pl-cargo').value.trim() || null, data_prova: $('pl-data').value || null,
+      horas_semana: +$('pl-horas').value || 0, observacoes: $('pl-obs').value.trim() || null, dias_semana: [...$('pl-dias').querySelectorAll('input:checked')].map((i) => +i.value) };
+    const { data, error } = await sb.from('estudo_planos').update(row).eq('id', plano.id).select().single();
+    if (error) return fail(error);
+    Object.assign(plano, data); toast('Plano salvo.'); render();
+  });
+  $('btn-novo-plano').addEventListener('click', () => { telaInicio(true); });
+  $('btn-excluir-plano').addEventListener('click', async () => {
+    const r = prompt(`Excluir o plano "${plano.nome}" com todas as disciplinas, tópicos, sessões e simulados?\nDigite EXCLUIR para confirmar.`);
+    if ((r || '').trim().toUpperCase() !== 'EXCLUIR') return;
+    const { error } = await sb.from('estudo_planos').delete().eq('id', plano.id);
+    if (error) return fail(error);
+    if (timer?.plano === plano.id) { timer = null; salvarTimer(); }
+    planos = planos.filter((p) => p.id !== plano.id); plano = null; toast('Plano excluído.');
+    await abrir();
+  });
+
+  // ===================== Exportação =====================
+  function exportar() {
+    const linhasEdital = [['Bloco', 'Disciplina', 'Peso', 'Nº', 'Tópico', 'Situação', 'Domínio (0-5)', 'Visto em', 'Revisões', 'Próxima revisão', 'Minutos estudados', 'Anotações']];
+    discs.forEach((d) => topsDe(d.id).forEach((t) => linhasEdital.push([d.bloco || '', d.nome, +d.peso, t.numero || '', t.titulo, STATUS[t.status], t.dominio, brDate(t.estudado_em), t.revisao_n, brDate(t.proxima_revisao), minTop(t.id), t.notas || ''])));
+    const linhasSess = [['Data', 'Disciplina', 'Tópico', 'Tipo', 'Minutos', 'Horas', 'Questões', 'Acertos', 'Observação']];
+    sess.slice().reverse().forEach((s) => linhasSess.push([brDate(s.data), discPor(s.disciplina_id)?.nome || '', topPor(s.topico_id)?.titulo || '', TIPOS[s.tipo] || s.tipo, s.minutos, Math.round(s.minutos / 6) / 10, s.questoes ?? '', s.acertos ?? '', s.obs || '']));
+    const linhasSim = [['Data', 'Simulado', 'Itens', 'Certas', 'Erradas', 'Em branco', 'Nota líquida', '%', 'Minutos']];
+    sims.slice().reverse().forEach((s) => linhasSim.push([brDate(s.data), s.nome, s.total, s.certas, s.erradas, s.total - s.certas - s.erradas, liquida(s), pct(liquida(s), s.total), s.minutos ?? '']));
+    const linhasDisc = [['Disciplina', 'Peso', 'Tópicos', 'Vistos', '% visto', 'Domínio médio', 'Horas', 'Questões', '% acerto']];
+    discs.forEach((d) => { const t = topsDe(d.id), v = t.filter((x) => x.status === 'visto').length, s = sess.filter((x) => x.disciplina_id === d.id), q = soma(s, (x) => x.questoes);
+      linhasDisc.push([d.nome, +d.peso, t.length, v, pct(v, t.length), Math.round(domMedio(d.id) * 10) / 10, Math.round(minDisc(d.id) / 6) / 10, q, q ? pct(soma(s, (x) => x.acertos), q) : '']); });
+    const nome = norm(plano.nome).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'plano';
+    Export.download(Export.xlsx([{ name: 'Edital', rows: linhasEdital }, { name: 'Sessões', rows: linhasSess }, { name: 'Simulados', rows: linhasSim }, { name: 'Por disciplina', rows: linhasDisc }]), `estudos-${nome}-${hoje()}.xlsx`);
+  }
+  $('btn-xlsx').addEventListener('click', exportar);
+  $('btn-xlsx2').addEventListener('click', exportar);
+
+  // ===================== Início / criação de plano =====================
+  function telaInicio(podeVoltar) {
+    mostrar('inicio');
+    $('lista-modelos-inicio').innerHTML = MODELOS.map(botaoModelo).join('')
+      + (podeVoltar ? '' : '');
+    let v = document.getElementById('btn-voltar-plano');
+    if (podeVoltar && !v) { v = document.createElement('button'); v.id = 'btn-voltar-plano'; v.textContent = '← Voltar ao plano atual'; v.onclick = () => { mostrar('plano'); render(); }; $('btn-plano-branco').after(v); }
+    if (!podeVoltar && v) v.remove();
+  }
+  async function criarPlano(base, modelo) {
+    const { data, error } = await sb.from('estudo_planos').insert(base).select().single();
+    if (error) throw error;
+    planos.push(data);
+    await carregarPlano(data.id);
+    if (modelo) await aplicarDisciplinas(modelo.disciplinas);
+    mostrar('plano'); location.hash = modelo ? 'edital' : 'config'; setAba(modelo ? 'edital' : 'config'); preencherCrono();
+  }
+  $('lista-modelos-inicio').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-modelo]'); if (!b) return;
+    const m = MODELOS.find((x) => x.id === b.dataset.modelo);
+    try { b.disabled = true; await criarPlano({ ...m.plano }, m); toast('Plano criado com o modelo. Ajuste o que precisar.'); } catch (e) { fail(e); b.disabled = false; }
+  });
+  $('btn-plano-branco').addEventListener('click', async () => {
+    const nome = prompt('Nome do plano (ex.: concurso, cargo):'); if (!nome || !nome.trim()) return;
+    try { await criarPlano({ nome: nome.trim() }); toast('Plano criado. Preencha a data da prova e a meta de horas.'); } catch (e) { fail(e); }
+  });
+
+  async function abrir() {
+    await carregarPlanos();
+    if (!planos.length) return telaInicio(false);
+    await carregarPlano(localStorage.getItem(LS_PLANO));
+    mostrar('plano'); preencherCrono(); setAba(location.hash.slice(1) || 'hoje');
+  }
+  Auth.ready.then(() => abrir().catch(fail));
+})();

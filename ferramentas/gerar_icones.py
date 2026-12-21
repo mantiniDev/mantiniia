@@ -78,6 +78,8 @@ LGPD = sistema('<path d="M32 20.6l9.2 3.6v6.6c0 6.1-3.9 10.6-9.2 12.6-5.3-2-9.2-
 VIDEOS = sistema('<rect x="21.5" y="24" width="21" height="16" rx="3" fill="none" stroke="#fffdf3" stroke-width="2.6"/>'
                  '<path d="M29.6 28.2v7.6l6.4-3.8z" fill="#fffdf3"/>'
                  '<path d="M24 21.2h16" stroke="#fffdf3" stroke-width="2.2" stroke-linecap="round"/>')
+ESTUDOS = sistema('<path d="M32 25.6c-2.9-2.1-6.3-2.9-10.2-2.7v15.4c3.9-.2 7.3.6 10.2 2.7 2.9-2.1 6.3-2.9 10.2-2.7V22.9c-3.9-.2-7.3.6-10.2 2.7z" fill="none" stroke="#fffdf3" stroke-width="2.4" stroke-linejoin="round"/>'
+                  '<path d="M32 25.6v15.2M25.2 28.2c1.6 0 3 .4 4.3 1M25.2 32.4c1.6 0 3 .4 4.3 1M38.8 28.2c-1.6 0-3 .4-4.3 1M38.8 32.4c-1.6 0-3 .4-4.3 1" fill="none" stroke="#fffdf3" stroke-width="1.6" stroke-linecap="round"/>')
 NOVO = sistema('<path d="M32 24v16M24 32h16" stroke="#fffdf3" stroke-width="3.2" stroke-linecap="round"/>')
 
 def svg_redondo(centro):
@@ -101,7 +103,7 @@ if __name__ == '__main__':
     os.makedirs(out + '/sistemas', exist_ok=True)
     open(out + '/icon.svg', 'w').write(svg_redondo(MA))
     open(out + '/logo-quadrado.svg', 'w').write(svg_quadrado(MA))
-    for nome, c in [('in_clock', IN_CLOCK), ('processos', PROCESSOS), ('clientes', CLIENTES), ('lgpd', LGPD), ('videos', VIDEOS), ('novo', NOVO)]:
+    for nome, c in [('in_clock', IN_CLOCK), ('processos', PROCESSOS), ('clientes', CLIENTES), ('lgpd', LGPD), ('videos', VIDEOS), ('estudos', ESTUDOS), ('novo', NOVO)]:
         open(f'{out}/sistemas/{nome}.svg', 'w').write(svg_redondo(c))
     # logo horizontal: reaproveita o nome "mantini.ia.br" (Orbitron) já desenhado em logo-nome.svg
     nome = open(os.path.join(raiz, 'ferramentas', 'logo-nome.svg')).read()
