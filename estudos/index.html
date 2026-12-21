@@ -72,6 +72,22 @@
     .barras .col span { font-size: 11px; color: var(--muted); white-space: nowrap; }
     .barras .col b { font-size: 11px; font-variant-numeric: tabular-nums; }
     .vazio { color: var(--muted); padding: 10px 0; }
+    .mat-grupo { margin-bottom: 14px; }
+    .mat-grupo h3 { margin: 0 0 8px; font-size: 15px; display: flex; gap: 8px; align-items: baseline; }
+    .mat { display: grid; grid-template-columns: 28px 1fr auto; gap: 4px 10px; align-items: start; padding: 9px 4px; border-top: 1px solid var(--line); }
+    .mat:first-of-type { border-top: 0; }
+    .mat input[type=checkbox] { width: 18px; height: 18px; margin-top: 2px; }
+    .mat .tit { font-weight: 500; overflow-wrap: anywhere; }
+    .mat .tit a { color: inherit; }
+    .mat .tit a::after { content: " ↗"; color: var(--muted); font-size: 12px; }
+    .mat.lido .tit { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
+    .mat .meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .mat .acoes button { padding: 3px 10px; font-size: 12px; }
+    .pill.t-lei, .pill.t-decreto { background: #dbeafe; color: #1e40af; }
+    .pill.t-norma { background: #ede9fe; color: #5b21b6; }
+    .pill.t-guia { background: #dcfce7; color: #166534; }
+    @media (prefers-color-scheme: dark) { .pill.t-lei, .pill.t-decreto { background: #172554; color: #93c5fd; } .pill.t-norma { background: #2e1065; color: #c4b5fd; } .pill.t-guia { background: #14351f; color: #86efac; } }
+    #to-mats a { display: block; font-size: 13px; padding: 2px 0; }
     textarea { font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg); color: var(--text); width: 100%; box-sizing: border-box; }
     .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; }
     .form-grid .full { grid-column: 1 / -1; }
@@ -146,6 +162,7 @@
       <nav class="tabs" id="abas">
         <button data-aba="hoje" class="active">📅 Hoje</button>
         <button data-aba="edital">📚 Edital</button>
+        <button data-aba="materiais">📎 Materiais</button>
         <button data-aba="revisoes">🔁 Revisões <span id="n-rev" class="badge hidden"></span></button>
         <button data-aba="sessoes">⏱️ Sessões</button>
         <button data-aba="questoes">❓ Questões</button>
@@ -201,6 +218,23 @@
           <button id="btn-expandir">Abrir/fechar todas</button>
         </div>
         <div id="lista-disc"></div>
+      </div>
+
+      <!-- MATERIAIS -->
+      <div id="aba-materiais" class="aba hidden">
+        <div class="toolbar">
+          <div class="grow"><b id="mat-resumo"></b><div class="small muted">Leis, decretos, normas da ANPD e guias oficiais (links públicos e gratuitos). Marque ✓ o que já leu.</div></div>
+          <label class="field">Buscar<input id="mat-q" placeholder="lei, guia, assunto…"></label>
+          <label class="field">Disciplina<select id="mat-disc"></select></label>
+          <label class="field">Tipo<select id="mat-tipo"></select></label>
+          <label class="field">Mostrar<select id="mat-lido"><option value="">Todos</option><option value="nao">Não lidos</option><option value="sim">Lidos</option></select></label>
+        </div>
+        <div class="row" style="margin-bottom:14px">
+          <button class="primary" id="btn-novo-mat">+ Material</button>
+          <button id="btn-sugeridos">📥 Adicionar materiais sugeridos</button>
+        </div>
+        <div id="mat-sugestao"></div>
+        <div id="mat-lista"></div>
       </div>
 
       <!-- REVISÕES -->
@@ -396,6 +430,23 @@
     </form>
   </dialog>
 
+  <!-- material -->
+  <dialog id="dlg-mat" class="medio">
+    <form method="dialog" id="form-mat">
+      <h2 style="margin-top:0">Material de estudo</h2>
+      <div class="form-grid">
+        <label class="field full">Título<input id="ma-titulo" required maxlength="300"></label>
+        <label class="field full">Link (opcional)<input id="ma-url" type="url" placeholder="https://…" maxlength="1000"></label>
+        <label class="field">Tipo<select id="ma-tipo"></select></label>
+        <label class="field">Disciplina<select id="ma-disc"></select></label>
+        <label class="field full">Tópico (opcional)<select id="ma-top"></select></label>
+        <label class="field full">Observação<textarea id="ma-desc" rows="2" maxlength="1000"></textarea></label>
+        <label class="full"><input type="checkbox" id="ma-lido"> Já li</label>
+      </div>
+      <div class="actions"><button type="button" class="danger" id="ma-excluir" style="margin-right:auto">Excluir</button><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Salvar</button></div>
+    </form>
+  </dialog>
+
   <!-- tópico -->
   <dialog id="dlg-top" class="medio">
     <form method="dialog" id="form-top">
@@ -408,6 +459,7 @@
         <label class="field">Próxima revisão<input id="to-rev" type="date"></label>
         <label class="field full">Anotações (material, artigos, onde parei…)<textarea id="to-notas" rows="4" maxlength="4000"></textarea></label>
         <div class="full small muted" id="to-info"></div>
+        <div class="full" id="to-mats"></div>
       </div>
       <div class="actions"><button type="button" class="danger" id="to-excluir" style="margin-right:auto">Excluir</button><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Salvar</button></div>
     </form>
@@ -507,7 +559,8 @@
   <script src="../assets/auth.js?v=20261115a" data-root="../" data-protect data-sistema="estudos"></script>
   <script src="../assets/export.js"></script>
   <script src="modelos.js?v=20261221a"></script>
+  <script src="materiais.js?v=20261221c"></script>
   <script src="prova-pdf.js?v=20261221b"></script>
-  <script src="app.js?v=20261221b"></script>
+  <script src="app.js?v=20261221c"></script>
 </body>
 </html>

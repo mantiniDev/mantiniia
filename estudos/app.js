@@ -56,7 +56,7 @@
 
   // ===================== Estado =====================
   let planos = [], plano = null, discs = [], tops = [], sess = [], sims = [];
-  let provas = [], itensQ = [], textosQ = [], resps = [];
+  let provas = [], itensQ = [], textosQ = [], resps = [], mats = [];
   let aba = 'hoje';
   const abertas = new Set();
   const discPor = (id) => discs.find((d) => d.id === id);
@@ -79,6 +79,7 @@
     const pids = provas.map((p) => p.id);
     itensQ = pids.length ? await todos(() => sb.from('estudo_itens').select('*').in('prova_id', pids).order('numero').order('id')) : [];
     textosQ = pids.length ? await todos(() => sb.from('estudo_textos').select('*').in('prova_id', pids).order('id')) : [];
+    mats = await todos(() => sb.from('estudo_materiais').select('*').eq('plano_id', plano.id).order('ordem').order('created_at').order('id'));
     const ids = new Set(itensQ.map((i) => i.id));
     resps = (await todos(() => sb.from('estudo_respostas').select('item_id, resposta, correta, respondido_em, simulado_id').order('respondido_em').order('id'))).filter((r) => ids.has(r.item_id));
   }
@@ -135,7 +136,7 @@
     $('troca-plano').innerHTML = planos.map((p) => `<option value="${p.id}" ${p.id === plano.id ? 'selected' : ''}>${esc(p.nome)}</option>`).join('');
     const nr = revisoesVencidas().length;
     $('n-rev').textContent = nr; $('n-rev').classList.toggle('hidden', !nr); $('n-rev').classList.toggle('on', false);
-    ({ hoje: renderHoje, edital: renderEdital, revisoes: renderRevisoes, questoes: renderQuestoes, sessoes: renderSessoes, simulados: renderSimulados, desempenho: renderDesempenho, config: renderConfig })[aba]();
+    ({ hoje: renderHoje, edital: renderEdital, materiais: renderMateriais, revisoes: renderRevisoes, questoes: renderQuestoes, sessoes: renderSessoes, simulados: renderSimulados, desempenho: renderDesempenho, config: renderConfig })[aba]();
   }
   $('troca-plano').addEventListener('change', async (ev) => { try { await carregarPlano(ev.target.value); render(); preencherCrono(); } catch (e) { fail(e); } });
 
@@ -368,7 +369,7 @@
         <summary><span class="nome">${esc(d.nome)}<small>peso ${(+d.peso).toLocaleString('pt-BR')}${d.questoes ? ` · ${d.questoes} itens` : ''}${horas ? ` · ${fmtMin(horas)} estudados` : ''}</small></span>
           <span class="linha-barra"><span class="barra ${p === 100 ? 'ok' : ''}"><i style="width:${p}%"></i></span><span class="small muted">${v}/${todosT.length}</span></span></summary>
         <div class="topicos">${l.map((t) => linhaTopico(t)).join('') || '<div class="vazio" style="padding:8px">Sem tópicos. Use "+ Tópicos".</div>'}
-          <div class="acoes-disc"><button data-add-top="${d.id}">+ Tópicos</button><button data-edit-disc="${d.id}">Editar disciplina</button>
+          <div class="acoes-disc"><button data-add-top="${d.id}">+ Tópicos</button>${(() => { const n = mats.filter((m) => m.disciplina_id === d.id).length; return n ? `<button data-ver-mats="${d.id}">📎 Materiais (${n})</button>` : ''; })()}<button data-edit-disc="${d.id}">Editar disciplina</button>
           <button data-mover="${d.id}" data-dir="-1" title="Subir">▲</button><button data-mover="${d.id}" data-dir="1" title="Descer">▼</button></div></div>
       </details>`;
     }).join('') || '<div class="card vazio">Nenhuma disciplina. Use <b>+ Disciplina</b>, <b>Importar edital</b> ou <b>Carregar modelo</b>.</div>';
@@ -385,6 +386,8 @@
   $('lista-disc').addEventListener('toggle', (ev) => { const d = ev.target.closest('details.disc'); if (d) (d.open ? abertas.add(d.dataset.disc) : abertas.delete(d.dataset.disc)); }, true);
   $('lista-disc').addEventListener('click', async (ev) => {
     const st = ev.target.closest('[data-st]'), dom = ev.target.closest('[data-dom] i'), tt = ev.target.closest('[data-top]');
+    const vm = ev.target.closest('[data-ver-mats]');
+    if (vm) { matFiltroDisc = vm.dataset.verMats; location.hash = 'materiais'; return; }
     const add = ev.target.closest('[data-add-top]'), ed = ev.target.closest('[data-edit-disc]'), mv = ev.target.closest('[data-mover]');
     if (st) { const t = topPor(st.dataset.st); return mudarStatus(t, { pendente: 'estudando', estudando: 'visto', visto: 'pendente' }[t.status]); }
     if (dom) { const t = topPor(dom.parentElement.dataset.dom), v = +dom.dataset.v; try { await atualizarTopico(t, { dominio: t.dominio === v ? v - 1 : v }); render(); } catch (e) { fail(e); } return; }
@@ -488,6 +491,8 @@
     const m = minTop(t.id), ns = sess.filter((s) => s.topico_id === t.id);
     const q = soma(ns, (s) => s.questoes), a = soma(ns, (s) => s.acertos);
     $('to-info').textContent = [t.estudado_em ? `Visto em ${brDate(t.estudado_em)}` : '', t.revisao_n ? `${t.revisao_n} revisões feitas` : '', m ? `${fmtMin(m)} estudados` : '', q ? `${q} questões (${pct(a, q)}% de acerto)` : ''].filter(Boolean).join(' · ');
+    const ms = mats.filter((x) => x.topico_id === id);
+    $('to-mats').innerHTML = ms.length ? '<div class="small muted">Materiais deste tópico:</div>' + ms.map((x) => x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${x.lido ? '✓ ' : ''}${esc(x.titulo)}</a>` : `<div class="small">${esc(x.titulo)}</div>`).join('') : '';
     $('dlg-top').showModal();
   }
   $('form-top').addEventListener('submit', async (ev) => {
@@ -1102,6 +1107,104 @@
     await abrir();
   });
 
+  // ===================== Materiais =====================
+  const TIPOS_MAT = { lei: 'Lei', decreto: 'Decreto', norma: 'Norma ANPD', guia: 'Guia oficial', jurisprudencia: 'Jurisprudência', estrangeira: 'Norma estrangeira', curso: 'Curso/aula', outro: 'Outro' };
+  const CATALOGO = Object.values(window.MateriaisEstudo || {}).flat();
+  let matFiltroDisc = '', matEdit = null;
+  const chaveMat = (m) => (m.url || norm(m.titulo)) + '|' + (m.disciplina_id || '');
+  // Liga cada material do catálogo à disciplina (e ao tópico) do plano pelo nome.
+  function sugeridosFaltando() {
+    const ja = new Set(mats.map(chaveMat)), out = [];
+    CATALOGO.forEach((c) => {
+      const d = discs.find((x) => norm(x.nome).includes(c.disc)); if (!d) return;
+      const t = c.top ? topsDe(d.id).find((x) => norm(x.titulo).includes(c.top)) : null;
+      const row = { plano_id: plano.id, disciplina_id: d.id, topico_id: t ? t.id : null, titulo: c.titulo, url: c.url, tipo: c.tipo, descricao: c.descricao };
+      const k = chaveMat(row); if (ja.has(k)) return; ja.add(k); out.push(row);
+    });
+    return out;
+  }
+  async function adicionarSugeridos(silencioso) {
+    const novos = sugeridosFaltando();
+    if (!novos.length) { if (!silencioso) toast('Nenhum material novo: os sugeridos já estão no plano.'); return 0; }
+    let ordem = mats.length;
+    novos.forEach((r) => (r.ordem = ordem++));
+    const { data, error } = await sb.from('estudo_materiais').insert(novos).select();
+    if (error) throw error;
+    mats.push(...data);
+    if (!silencioso) toast(`${data.length} materiais adicionados.`);
+    return data.length;
+  }
+  function renderMateriais() {
+    if (matFiltroDisc) { $('mat-disc').dataset.v = matFiltroDisc; matFiltroDisc = ''; $('mat-q').value = ''; $('mat-tipo').value = ''; $('mat-lido').value = ''; }
+    const dv = $('mat-disc').dataset.v ?? $('mat-disc').value;
+    $('mat-disc').innerHTML = '<option value="">Todas</option>' + discs.map((d) => `<option value="${d.id}">${esc(d.nome)}</option>`).join('') + '<option value="-">Sem disciplina</option>';
+    $('mat-disc').value = [...$('mat-disc').options].some((o) => o.value === dv) ? dv : ''; delete $('mat-disc').dataset.v;
+    const tv = $('mat-tipo').value;
+    $('mat-tipo').innerHTML = '<option value="">Todos</option>' + Object.entries(TIPOS_MAT).map(([k, v]) => `<option value="${k}">${v}</option>`).join(''); $('mat-tipo').value = tv;
+    const lidos = mats.filter((m) => m.lido).length;
+    $('mat-resumo').textContent = `${mats.length} materiais · ${lidos} lidos (${pct(lidos, mats.length)}%)`;
+    const faltam = CATALOGO.length ? sugeridosFaltando().length : 0;
+    $('btn-sugeridos').classList.toggle('hidden', !faltam);
+    $('mat-sugestao').innerHTML = !mats.length && faltam ? `<div class="card" style="margin-bottom:14px"><b>Há ${faltam} materiais oficiais sugeridos para este plano</b> (leis, normas da ANPD e guias).<div class="row" style="margin-top:10px"><button class="primary" data-sugeridos>📥 Adicionar ao plano</button></div></div>` : '';
+    const q = norm($('mat-q').value), fd = $('mat-disc').value, ft = $('mat-tipo').value, fl = $('mat-lido').value;
+    const lista = mats.filter((m) => (!q || norm(m.titulo + ' ' + (m.descricao || '') + ' ' + (topPor(m.topico_id)?.titulo || '')).includes(q))
+      && (!fd || (fd === '-' ? !discPor(m.disciplina_id) : m.disciplina_id === fd)) && (!ft || m.tipo === ft) && (!fl || (fl === 'sim') === m.lido));
+    const grupos = [...discs.map((d) => ({ d, l: lista.filter((m) => m.disciplina_id === d.id) })), { d: null, l: lista.filter((m) => !discPor(m.disciplina_id)) }].filter((g) => g.l.length);
+    $('mat-lista').innerHTML = grupos.map(({ d, l }) => `<div class="card mat-grupo"><h3>${d ? esc(d.nome) : 'Sem disciplina'} <span class="small muted">${l.filter((m) => m.lido).length}/${l.length} lidos</span></h3>${l.map(linhaMat).join('')}</div>`).join('')
+      || (mats.length ? '<div class="card vazio">Nenhum material com esses filtros.</div>' : (faltam ? '' : '<div class="card vazio">Nenhum material. Use <b>+ Material</b> para guardar links de leis, aulas, resumos…</div>'));
+  }
+  function linhaMat(m) {
+    const t = topPor(m.topico_id);
+    const tit = m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.titulo)}</a>` : esc(m.titulo);
+    return `<div class="mat ${m.lido ? 'lido' : ''}"><input type="checkbox" data-lido="${m.id}" ${m.lido ? 'checked' : ''} title="Marcar como lido">
+      <div><div class="tit">${tit}</div><div class="meta"><span class="pill t-${m.tipo}">${TIPOS_MAT[m.tipo] || m.tipo}</span>${t ? ` · ${t.numero ? esc(t.numero) + ' ' : ''}${esc(t.titulo)}` : ''}${m.descricao ? ` · ${esc(m.descricao)}` : ''}</div></div>
+      <div class="acoes"><button data-edit-mat="${m.id}" title="Editar">✎</button></div></div>`;
+  }
+  ['mat-q', 'mat-disc', 'mat-tipo', 'mat-lido'].forEach((id) => $(id).addEventListener('input', renderMateriais));
+  async function clicarSugeridos(b) { try { b.disabled = true; await adicionarSugeridos(); render(); } catch (e) { fail(e); } finally { b.disabled = false; } }
+  $('btn-sugeridos').addEventListener('click', (ev) => clicarSugeridos(ev.currentTarget));
+  $('mat-sugestao').addEventListener('click', (ev) => { const b = ev.target.closest('[data-sugeridos]'); if (b) clicarSugeridos(b); });
+  $('mat-lista').addEventListener('click', async (ev) => {
+    const ck = ev.target.closest('[data-lido]'), ed = ev.target.closest('[data-edit-mat]');
+    if (ed) return abrirMat(ed.dataset.editMat);
+    if (!ck) return;
+    const m = mats.find((x) => x.id === ck.dataset.lido);
+    const { error } = await sb.from('estudo_materiais').update({ lido: ck.checked }).eq('id', m.id);
+    if (error) { ck.checked = !ck.checked; return fail(error); }
+    m.lido = ck.checked; renderMateriais();
+  });
+  function opcoesTopMat(discId, sel) { $('ma-top').innerHTML = '<option value="">—</option>' + (discId ? topsDe(discId).map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc((t.numero ? t.numero + ' ' : '') + t.titulo).slice(0, 140)}</option>`).join('') : ''); }
+  function abrirMat(id) {
+    const m = id ? mats.find((x) => x.id === id) : { tipo: 'outro', disciplina_id: $('mat-disc').value && $('mat-disc').value !== '-' ? $('mat-disc').value : null };
+    matEdit = id || null;
+    $('ma-titulo').value = m.titulo || ''; $('ma-url').value = m.url || ''; $('ma-desc').value = m.descricao || ''; $('ma-lido').checked = !!m.lido;
+    $('ma-tipo').innerHTML = Object.entries(TIPOS_MAT).map(([k, v]) => `<option value="${k}" ${k === m.tipo ? 'selected' : ''}>${v}</option>`).join('');
+    $('ma-disc').innerHTML = '<option value="">—</option>' + discs.map((d) => `<option value="${d.id}" ${d.id === m.disciplina_id ? 'selected' : ''}>${esc(d.nome)}</option>`).join('');
+    opcoesTopMat(m.disciplina_id, m.topico_id);
+    $('ma-excluir').classList.toggle('hidden', !id);
+    $('dlg-mat').showModal();
+  }
+  $('ma-disc').addEventListener('change', () => opcoesTopMat($('ma-disc').value));
+  $('btn-novo-mat').addEventListener('click', () => abrirMat());
+  $('form-mat').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    const row = { titulo: $('ma-titulo').value.trim(), url: $('ma-url').value.trim() || null, tipo: $('ma-tipo').value, descricao: $('ma-desc').value.trim() || null,
+      disciplina_id: $('ma-disc').value || null, topico_id: $('ma-top').value || null, lido: $('ma-lido').checked };
+    if (row.url && !/^https?:\/\//i.test(row.url)) return toast('O link precisa começar com http:// ou https://', true);
+    const q = matEdit ? sb.from('estudo_materiais').update(row).eq('id', matEdit) : sb.from('estudo_materiais').insert({ ...row, plano_id: plano.id, ordem: mats.length });
+    const { data, error } = await q.select().single();
+    if (error) return fail(error);
+    if (matEdit) Object.assign(mats.find((x) => x.id === matEdit), data); else mats.push(data);
+    $('dlg-mat').close(); toast('Material salvo.'); render();
+  });
+  $('ma-excluir').addEventListener('click', async () => {
+    if (!confirm('Excluir este material?')) return;
+    const { error } = await sb.from('estudo_materiais').delete().eq('id', matEdit);
+    if (error) return fail(error);
+    mats = mats.filter((x) => x.id !== matEdit); $('dlg-mat').close(); render();
+  });
+
   // ===================== Exportação =====================
   function exportar() {
     const linhasEdital = [['Bloco', 'Disciplina', 'Peso', 'Nº', 'Tópico', 'Situação', 'Domínio (0-5)', 'Visto em', 'Revisões', 'Próxima revisão', 'Minutos estudados', 'Anotações']];
@@ -1113,8 +1216,10 @@
     const linhasDisc = [['Disciplina', 'Peso', 'Tópicos', 'Vistos', '% visto', 'Domínio médio', 'Horas', 'Questões', '% acerto']];
     discs.forEach((d) => { const t = topsDe(d.id), v = t.filter((x) => x.status === 'visto').length, s = sess.filter((x) => x.disciplina_id === d.id), q = soma(s, (x) => x.questoes);
       linhasDisc.push([d.nome, +d.peso, t.length, v, pct(v, t.length), Math.round(domMedio(d.id) * 10) / 10, Math.round(minDisc(d.id) / 6) / 10, q, q ? pct(soma(s, (x) => x.acertos), q) : '']); });
+    const linhasMat = [['Disciplina', 'Tópico', 'Tipo', 'Material', 'Link', 'Lido', 'Observação']];
+    mats.forEach((m) => linhasMat.push([discPor(m.disciplina_id)?.nome || '', topPor(m.topico_id)?.titulo || '', TIPOS_MAT[m.tipo] || m.tipo, m.titulo, m.url || '', m.lido ? 'sim' : 'não', m.descricao || '']));
     const nome = norm(plano.nome).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'plano';
-    Export.download(Export.xlsx([{ name: 'Edital', rows: linhasEdital }, { name: 'Sessões', rows: linhasSess }, { name: 'Simulados', rows: linhasSim }, { name: 'Por disciplina', rows: linhasDisc }]), `estudos-${nome}-${hoje()}.xlsx`);
+    Export.download(Export.xlsx([{ name: 'Edital', rows: linhasEdital }, { name: 'Sessões', rows: linhasSess }, { name: 'Simulados', rows: linhasSim }, { name: 'Por disciplina', rows: linhasDisc }, { name: 'Materiais', rows: linhasMat }]), `estudos-${nome}-${hoje()}.xlsx`);
   }
   $('btn-xlsx').addEventListener('click', exportar);
   $('btn-xlsx2').addEventListener('click', exportar);
@@ -1133,7 +1238,7 @@
     if (error) throw error;
     planos.push(data);
     await carregarPlano(data.id);
-    if (modelo) await aplicarDisciplinas(modelo.disciplinas);
+    if (modelo) { await aplicarDisciplinas(modelo.disciplinas); await adicionarSugeridos(true); }
     mostrar('plano'); location.hash = modelo ? 'edital' : 'config'; setAba(modelo ? 'edital' : 'config'); preencherCrono();
   }
   $('lista-modelos-inicio').addEventListener('click', async (ev) => {
