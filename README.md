@@ -180,10 +180,22 @@ Plano de estudos para concurso (primeiro plano: **ANPD 2026 — Especialista em 
 - **Simulados:** itens, certas e erradas (também por disciplina); **nota líquida do Cebraspe = certas − erradas**, com
   gráfico da evolução.
 - **Desempenho:** horas por semana (10 semanas) × meta e quadro por disciplina (edital visto, domínio, horas, acertos).
+- **Questões (banco de questões do Cebraspe):** "Importar prova" lê no navegador o PDF do caderno e o PDF do gabarito
+  definitivo (`estudos/prova-pdf.js`, com o PDF.js de `assets/vendor`): separa textos de apoio, comandos ("Julgue os
+  itens…") e itens, e marca o gabarito (C, E ou anulado). O gabarito também pode ser colado como texto. Cada item é
+  ligado a uma disciplina/tópico do edital pelo assunto do comando (itens fora do edital ficam "sem disciplina"); a
+  correção à mão é por item ou por faixa ("itens de 24 a 33 → Regulação"). **As questões ficam só no Supabase, na conta
+  de cada pessoa; nenhum PDF ou item vai para este repositório.**
+- **Simulado com questões:** escolhe disciplinas, provas, quantidade, itens inéditos ou só os errados, ordem da prova ou
+  aleatória (mantendo os itens de um mesmo texto juntos), modo prova (corrige no fim) ou treino (mostra o gabarito na
+  hora). Cronômetro, atalhos C/E/B e setas, pausa e continua depois. Ao finalizar: nota líquida, resultado por
+  disciplina e item a item; grava o simulado, as horas de estudo por disciplina e, em cada erro, baixa o domínio do
+  tópico e agenda a revisão para o dia seguinte. **Caderno de erros** refaz só o que você errou.
 - Planilha **.xlsx** (Edital, Sessões, Simulados, Por disciplina).
 
-Tabelas `estudo_planos`, `estudo_disciplinas`, `estudo_topicos`, `estudo_sessoes` e `estudo_simulados`, com RLS (dono +
-acesso ao sistema "estudos") e gatilho que confere que tudo aponta para registros do mesmo usuário.
+Tabelas `estudo_planos`, `estudo_disciplinas`, `estudo_topicos`, `estudo_sessoes`, `estudo_simulados`, `estudo_provas`,
+`estudo_textos`, `estudo_itens` e `estudo_respostas`, com RLS (dono + acesso ao sistema "estudos") e gatilho que confere
+que tudo aponta para registros do mesmo usuário.
 
 ### Juntar vídeos (`/videos/`)
 

@@ -87,6 +87,31 @@
     .modelo-btn { display: block; width: 100%; text-align: left; border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; height: auto; }
     .modelo-btn b { display: block; font-size: 16px; }
     .modelo-btn span { font-size: 13px; color: var(--muted); }
+    .run-topo { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-bottom: 12px; position: sticky; top: 0; background: var(--bg); padding: 8px 0; z-index: 2; }
+    .run-tempo { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .run-texto { white-space: pre-line; font-size: 14px; line-height: 1.6; max-height: 40vh; overflow: auto; padding: 10px 12px; margin-top: 8px; border-left: 3px solid var(--line); background: var(--bg); border-radius: 6px; }
+    .run-comando { color: var(--muted); font-size: 14px; }
+    .run-enunciado { font-size: 17px; line-height: 1.55; }
+    .run-botoes { display: flex; gap: 10px; flex-wrap: wrap; }
+    .run-botoes .resp { min-width: 130px; font-weight: 600; }
+    .run-botoes .resp.sel[data-resp="C"] { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .run-botoes .resp.sel[data-resp="E"] { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+    .run-botoes .resp.sel[data-resp=""] { background: var(--line); }
+    .run-grade { display: flex; flex-wrap: wrap; gap: 5px; }
+    .run-grade button { width: 40px; padding: 4px 0; font-size: 12px; border-radius: 8px; }
+    .run-grade button.resp-ok { background: var(--line); }
+    .run-grade button.atual { outline: 2px solid var(--accent); }
+    .run-grade button.certo { background: #dcfce7; color: #166534; } .run-grade button.errado { background: #fee2e2; color: #b91c1c; }
+    .fb { padding: 10px 12px; border-radius: 8px; margin-top: 12px; font-weight: 600; }
+    .fb.ok { background: #dcfce7; color: #166534; } .fb.nok { background: #fee2e2; color: #b91c1c; } .fb.neutro { background: var(--line); color: var(--muted); }
+    @media (prefers-color-scheme: dark) { .fb.ok, .run-grade button.certo { background: #14351f; color: #86efac; } .fb.nok, .run-grade button.errado { background: #4c1d1d; color: #fca5a5; } }
+    .ru-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 12px; max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+    .ru-lista label { display: flex; gap: 6px; font-size: 13px; color: var(--text); }
+    .res-item { border-left: 4px solid var(--line); }
+    .res-item.certo { border-left-color: var(--ok); } .res-item.errado { border-left-color: var(--danger); }
+    .res-item p { margin: 6px 0; }
+    .qp-item { cursor: pointer; } .qp-item .full { display: none; white-space: pre-line; margin-top: 6px; }
+    .qp-item.aberto .full { display: block; } .qp-item.aberto .curto { display: none; }
     #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; display: none; z-index: 10; }
   </style>
 </head>
@@ -123,6 +148,7 @@
         <button data-aba="edital">📚 Edital</button>
         <button data-aba="revisoes">🔁 Revisões <span id="n-rev" class="badge hidden"></span></button>
         <button data-aba="sessoes">⏱️ Sessões</button>
+        <button data-aba="questoes">❓ Questões</button>
         <button data-aba="simulados">📝 Simulados</button>
         <button data-aba="desempenho">📈 Desempenho</button>
         <button data-aba="config">⚙️ Plano</button>
@@ -206,6 +232,46 @@
         </div>
       </div>
 
+      <!-- QUESTÕES -->
+      <div id="aba-questoes" class="aba hidden">
+        <div id="q-lista">
+          <div class="toolbar">
+            <div class="grow"><b id="q-resumo"></b><div class="small muted">Provas certo/errado do Cebraspe: envie o PDF do caderno e o do gabarito definitivo. As questões ficam só na sua conta (não vão para o site).</div></div>
+            <button id="btn-imp-prova">📄 Importar prova (PDF)</button>
+            <button id="btn-erros">❌ Caderno de erros <span id="n-erros" class="badge"></span></button>
+            <button class="primary" id="btn-novo-sim-q">▶ Novo simulado</button>
+          </div>
+          <div class="card tabela-wrap">
+            <table>
+              <thead><tr><th>Prova</th><th class="num">Itens</th><th class="num">Sem disciplina</th><th class="num">Respondidos</th><th class="num">Acertos</th><th></th></tr></thead>
+              <tbody id="provas-body"></tbody>
+            </table>
+          </div>
+          <div class="card tabela-wrap">
+            <h2>Itens por disciplina</h2>
+            <table><thead><tr><th>Disciplina</th><th class="num">Itens</th><th class="num">Respondidos</th><th class="num">Acertos</th><th class="num">Errados agora</th></tr></thead><tbody id="q-disc-body"></tbody></table>
+          </div>
+        </div>
+        <div id="q-prova" class="hidden">
+          <div class="toolbar">
+            <button id="q-voltar">← Provas</button>
+            <div class="grow"><b id="qp-nome"></b><div class="small muted" id="qp-sub"></div></div>
+            <button id="qp-classificar">🪄 Classificar sem disciplina</button>
+          </div>
+          <div class="card">
+            <div class="row">
+              <span class="small">Itens de</span><input id="qp-de" type="number" min="1" style="width:80px"><span class="small">a</span><input id="qp-ate" type="number" min="1" style="width:80px">
+              <span class="small">→</span><select id="qp-disc" style="max-width:280px"></select>
+              <button id="qp-aplicar">Aplicar</button>
+              <span class="small muted">No Cebraspe os itens de um mesmo assunto vêm em sequência: ajuste por faixa.</span>
+            </div>
+          </div>
+          <div class="card tabela-wrap">
+            <table><thead><tr><th class="num">Nº</th><th>Gab.</th><th>Disciplina</th><th>Item</th></tr></thead><tbody id="qp-body"></tbody></table>
+          </div>
+        </div>
+      </div>
+
       <!-- SIMULADOS -->
       <div id="aba-simulados" class="aba hidden">
         <div class="toolbar">
@@ -258,6 +324,40 @@
           </div>
         </div>
       </div>
+    </section>
+    <!-- ============ RESOLVENDO SIMULADO ============ -->
+    <section id="view-run" class="hidden">
+      <div class="run-topo">
+        <b id="run-nome"></b>
+        <span class="run-tempo" id="run-tempo">00:00</span>
+        <span class="small muted" id="run-prog"></span>
+        <span style="flex:1"></span>
+        <button id="run-sair" title="Guarda o andamento; dá para continuar depois">Pausar e sair</button>
+        <button class="primary" id="run-fim">Finalizar e corrigir</button>
+      </div>
+      <div class="card run-item">
+        <details id="run-texto-wrap" open><summary class="small"><b id="run-texto-rot"></b> (texto de apoio)</summary><div id="run-texto" class="run-texto"></div></details>
+        <p class="run-comando" id="run-comando"></p>
+        <p class="run-enunciado"><b id="run-num"></b> <span id="run-enunciado"></span></p>
+        <div class="run-botoes">
+          <button class="resp" data-resp="C">C — Certo</button>
+          <button class="resp" data-resp="E">E — Errado</button>
+          <button class="resp" data-resp="">Em branco</button>
+        </div>
+        <div id="run-feedback" class="hidden"></div>
+        <div class="row" style="margin-top:14px"><button id="run-ant">← Anterior</button><button id="run-prox">Próximo →</button><span class="small muted">Atalhos: C, E, B (branco), ← →</span></div>
+      </div>
+      <div class="card"><div class="run-grade" id="run-grade"></div></div>
+    </section>
+
+    <!-- ============ RESULTADO ============ -->
+    <section id="view-res" class="hidden">
+      <div class="toolbar"><div class="grow"><h1 style="margin:0;font-size:21px" id="res-nome"></h1></div>
+        <label class="small"><input type="checkbox" id="res-so-erros"> só erros e brancos</label>
+        <button class="primary" id="res-voltar">Concluir</button></div>
+      <div class="resumo" id="res-resumo"></div>
+      <div class="card tabela-wrap"><h2>Por disciplina</h2><table><thead><tr><th>Disciplina</th><th class="num">Itens</th><th class="num">Certas</th><th class="num">Erradas</th><th class="num">Branco</th><th class="num">Líquida</th></tr></thead><tbody id="res-disc"></tbody></table></div>
+      <div id="res-itens"></div>
     </section>
   </main>
 
@@ -313,6 +413,48 @@
     </form>
   </dialog>
 
+  <!-- importar prova -->
+  <dialog id="dlg-prova" class="largo">
+    <form method="dialog" id="form-prova">
+      <h2 style="margin-top:0">Importar prova do Cebraspe</h2>
+      <p class="small muted" style="margin-top:0">Baixe no site do Cebraspe o <b>caderno de provas</b> (ex.: <code>961_ANATEL_CB1_01.PDF</code>) e o <b>gabarito oficial definitivo</b> do mesmo caderno. O PDF é lido aqui no navegador.</p>
+      <div class="form-grid">
+        <label class="field">Caderno de provas (PDF)<input id="pr-arq" type="file" accept="application/pdf,.pdf" required></label>
+        <label class="field">Gabarito definitivo (PDF)<input id="pr-gab" type="file" accept="application/pdf,.pdf"></label>
+        <label class="field full">…ou cole o gabarito (ex.: <code>1 C 2 E 3 X</code> ou <code>CEEXC…</code>)<textarea id="pr-gab-txt" rows="2"></textarea></label>
+      </div>
+      <div class="row" style="margin:10px 0"><button type="button" id="pr-ler">Ler arquivos</button><span class="small muted" id="pr-status"></span></div>
+      <div id="pr-previa" class="hidden">
+        <div class="form-grid">
+          <label class="field full">Nome<input id="pr-nome" maxlength="160"></label>
+          <label class="field">Banca<input id="pr-banca" maxlength="60" value="Cebraspe"></label>
+          <label class="field">Ano<input id="pr-ano" type="number" min="1980" max="2100"></label>
+        </div>
+        <div class="previa" id="pr-lista" style="margin-top:10px"></div>
+        <label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="pr-classificar" checked> classificar os itens nas disciplinas do edital (dá para ajustar depois)</label>
+      </div>
+      <div class="actions"><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok" id="pr-ok" disabled>Importar</button></div>
+    </form>
+  </dialog>
+
+  <!-- configurar simulado -->
+  <dialog id="dlg-run" class="medio">
+    <form method="dialog" id="form-run">
+      <h2 style="margin-top:0">Novo simulado</h2>
+      <div class="form-grid">
+        <label class="field full">Nome<input id="ru-nome" maxlength="160"></label>
+        <label class="field">Quais itens<select id="ru-filtro"><option value="todos">Todos</option><option value="ineditos">Só os que nunca respondi</option><option value="erros">Só os que errei (caderno de erros)</option></select></label>
+        <label class="field">Quantidade<input id="ru-qtd" type="number" min="1" step="1"></label>
+        <label class="field">Ordem<select id="ru-ordem"><option value="prova">Como na prova</option><option value="aleatoria">Aleatória</option></select></label>
+        <label class="field">Modo<select id="ru-modo"><option value="prova">Prova (gabarito só no fim)</option><option value="treino">Treino (gabarito a cada item)</option></select></label>
+        <div class="field full">Disciplinas<div id="ru-discs" class="ru-lista"></div></div>
+        <div class="field full">Provas<div id="ru-provas" class="ru-lista"></div></div>
+        <div class="full small" id="ru-disp"></div>
+      </div>
+      <div class="actions"><button value="cancel" formnovalidate>Cancelar</button><button class="primary" value="ok">Começar</button></div>
+    </form>
+  </dialog>
+
   <!-- importar edital -->
   <dialog id="dlg-importar" class="largo">
     <form method="dialog" id="form-importar">
@@ -365,6 +507,7 @@
   <script src="../assets/auth.js?v=20261115a" data-root="../" data-protect data-sistema="estudos"></script>
   <script src="../assets/export.js"></script>
   <script src="modelos.js?v=20261221a"></script>
-  <script src="app.js?v=20261221a"></script>
+  <script src="prova-pdf.js?v=20261221b"></script>
+  <script src="app.js?v=20261221b"></script>
 </body>
 </html>

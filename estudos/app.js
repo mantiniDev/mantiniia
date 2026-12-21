@@ -56,6 +56,7 @@
 
   // ===================== Estado =====================
   let planos = [], plano = null, discs = [], tops = [], sess = [], sims = [];
+  let provas = [], itensQ = [], textosQ = [], resps = [];
   let aba = 'hoje';
   const abertas = new Set();
   const discPor = (id) => discs.find((d) => d.id === id);
@@ -74,6 +75,12 @@
     tops = discs.length ? await todos(() => sb.from('estudo_topicos').select('*').in('disciplina_id', discs.map((d) => d.id)).order('ordem').order('id')) : [];
     sess = await todos(() => sb.from('estudo_sessoes').select('*').eq('plano_id', plano.id).order('data', { ascending: false }).order('created_at', { ascending: false }).order('id'));
     sims = await todos(() => sb.from('estudo_simulados').select('*').eq('plano_id', plano.id).order('data', { ascending: false }).order('id'));
+    provas = await todos(() => sb.from('estudo_provas').select('*').eq('plano_id', plano.id).order('created_at').order('id'));
+    const pids = provas.map((p) => p.id);
+    itensQ = pids.length ? await todos(() => sb.from('estudo_itens').select('*').in('prova_id', pids).order('numero').order('id')) : [];
+    textosQ = pids.length ? await todos(() => sb.from('estudo_textos').select('*').in('prova_id', pids).order('id')) : [];
+    const ids = new Set(itensQ.map((i) => i.id));
+    resps = (await todos(() => sb.from('estudo_respostas').select('item_id, resposta, correta, respondido_em, simulado_id').order('respondido_em').order('id'))).filter((r) => ids.has(r.item_id));
   }
 
   // ===================== Cálculos =====================
@@ -102,6 +109,8 @@
   function mostrar(view) {
     $('view-inicio').classList.toggle('hidden', view !== 'inicio');
     $('view-plano').classList.toggle('hidden', view !== 'plano');
+    $('view-run').classList.toggle('hidden', view !== 'run');
+    $('view-res').classList.toggle('hidden', view !== 'res');
   }
   function setAba(a) {
     if (!document.getElementById('aba-' + a)) a = 'hoje';
@@ -110,7 +119,7 @@
     document.querySelectorAll('.aba').forEach((el) => el.classList.toggle('hidden', el.id !== 'aba-' + a));
     render();
   }
-  $('abas').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-aba]'); if (b) location.hash = b.dataset.aba; });
+  $('abas').addEventListener('click', (ev) => { const b = ev.target.closest('button[data-aba]'); if (b) { location.hash = b.dataset.aba; if (b.dataset.aba === 'questoes') { provaAberta = null; renderQuestoes(); } } });
   window.addEventListener('hashchange', () => { if (plano) setAba(location.hash.slice(1)); });
 
   function render() {
@@ -126,7 +135,7 @@
     $('troca-plano').innerHTML = planos.map((p) => `<option value="${p.id}" ${p.id === plano.id ? 'selected' : ''}>${esc(p.nome)}</option>`).join('');
     const nr = revisoesVencidas().length;
     $('n-rev').textContent = nr; $('n-rev').classList.toggle('hidden', !nr); $('n-rev').classList.toggle('on', false);
-    ({ hoje: renderHoje, edital: renderEdital, revisoes: renderRevisoes, sessoes: renderSessoes, simulados: renderSimulados, desempenho: renderDesempenho, config: renderConfig })[aba]();
+    ({ hoje: renderHoje, edital: renderEdital, revisoes: renderRevisoes, questoes: renderQuestoes, sessoes: renderSessoes, simulados: renderSimulados, desempenho: renderDesempenho, config: renderConfig })[aba]();
   }
   $('troca-plano').addEventListener('change', async (ev) => { try { await carregarPlano(ev.target.value); render(); preencherCrono(); } catch (e) { fail(e); } });
 
@@ -614,17 +623,18 @@
   function renderSimulados() {
     $('sim-body').innerHTML = sims.map((s) => `<tr><td style="white-space:nowrap">${brDate(s.data)}</td><td><b>${esc(s.nome)}</b>${s.obs ? `<div class="small muted">${esc(s.obs)}</div>` : ''}${(s.por_disciplina || []).length ? `<div class="small muted">${s.por_disciplina.map((p) => `${esc(p.nome)}: ${p.certas - p.erradas}/${p.total}`).join(' · ')}</div>` : ''}</td>
       <td class="num">${s.total}</td><td class="num pos">${s.certas}</td><td class="num neg">${s.erradas}</td><td class="num">${s.total - s.certas - s.erradas}</td>
-      <td class="num"><b>${liquida(s)}</b></td><td class="num">${pct(liquida(s), s.total)}%</td><td><button class="danger" data-del-sim="${s.id}" title="Excluir">✕</button></td></tr>`).join('')
+      <td class="num"><b>${liquida(s)}</b></td><td class="num">${pct(liquida(s), s.total)}%</td><td style="white-space:nowrap">${s.origem === 'questoes' ? `<button data-ver-sim="${s.id}" title="Ver correção">👁</button> ` : ''}<button class="danger" data-del-sim="${s.id}" title="Excluir">✕</button></td></tr>`).join('')
       || '<tr><td colspan="9" class="vazio">Nenhum simulado lançado.</td></tr>';
     const ult = sims.slice(0, 12).reverse();
     $('sim-grafico-card').classList.toggle('hidden', !ult.length);
     $('sim-grafico').innerHTML = ult.map((s) => { const p = pct(liquida(s), s.total); return `<div class="col" title="${esc(s.nome)}"><b>${p}%</b><i class="${p >= 60 ? 'ok' : ''}" style="height:${Math.max(0, p)}%"></i><span>${brCurta(s.data)}</span></div>`; }).join('');
   }
   $('sim-body').addEventListener('click', async (ev) => {
-    const b = ev.target.closest('[data-del-sim]'); if (!b || !confirm('Excluir este simulado?')) return;
+    const v = ev.target.closest('[data-ver-sim]'); if (v) return verSimulado(v.dataset.verSim);
+    const b = ev.target.closest('[data-del-sim]'); if (!b || !confirm('Excluir este simulado? (as respostas dele também)')) return;
     const { error } = await sb.from('estudo_simulados').delete().eq('id', b.dataset.delSim);
     if (error) return fail(error);
-    sims = sims.filter((s) => s.id !== b.dataset.delSim); render();
+    sims = sims.filter((s) => s.id !== b.dataset.delSim); resps = resps.filter((r) => r.simulado_id !== b.dataset.delSim); render();
   });
   $('btn-novo-sim').addEventListener('click', () => {
     $('form-sim').reset(); $('si-data').value = hoje(); $('si-nome').value = `Simulado ${sims.length + 1}`;
@@ -655,6 +665,398 @@
     sims.unshift(data); sims.sort((a, b) => b.data.localeCompare(a.data));
     $('dlg-sim').close(); toast(`Simulado salvo: nota líquida ${liquida(data)}.`); render();
   });
+
+  // ===================== Questões (banco de provas certo/errado) =====================
+  let provaAberta = null;
+  const textoPor = (id) => textosQ.find((t) => t.id === id);
+  const provaPor = (id) => provas.find((p) => p.id === id);
+  const ultimaResp = () => { const m = new Map(); resps.forEach((r) => m.set(r.item_id, r)); return m; };   // resps em ordem de data
+  const validos = () => itensQ.filter((i) => i.gabarito === 'C' || i.gabarito === 'E');
+  function errosAgora() { const u = ultimaResp(); return validos().filter((i) => u.get(i.id)?.correta === false); }
+
+  // --- classificação automática por palavras do edital (disciplina e tópico)
+  const PARADA = new Set('acerca sobre entre como pela pelo pelos pelas para com sem que dos das nos nas aos uma uns umas seus suas sua seu este esta esse essa isso isto aquele julgue itens item seguir seguem seguintes subsequentes proximos proximo relativos relativo respeito texto considerando caso deve devem pode podem sera serao ser sao esta estao forma modo base acordo segundo conforme cada todo toda todos todas outro outra outros outras mais menos quando onde qual quais ainda apenas tambem bem alem desde lei leis nocoes nocao conceitos geral gerais publica publico publicas publicos brasil federal nacional resolucao resolucoes servico servicos tipologia tipologias aspectos disposto disposicoes previsoes relacao referente refere pessoal'.split(' '));
+  const tokens = (s) => norm(s).replace(/(\d)\.(\d)/g, '$1$2').split(/[^a-z0-9]+/).filter((w) => (w.length >= 4 || /^\d{3,}$/.test(w)) && !PARADA.has(w)).map((w) => (/^\d/.test(w) ? w : w.slice(0, 7)));
+  function vocabularios() {
+    const v = discs.map((d) => {
+      const m = new Map();
+      const add = (txt, peso) => tokens(txt).forEach((t) => m.set(t, (m.get(t) || 0) + peso));
+      add(d.nome, 3); topsDe(d.id).forEach((t) => add(t.titulo, 1));
+      return { d, m };
+    });
+    const df = new Map(); v.forEach(({ m }) => m.forEach((_, t) => df.set(t, (df.get(t) || 0) + 1)));
+    return { v, idf: (t) => Math.log(1 + v.length / (df.get(t) || 1)) };
+  }
+  const REGRAS = [
+    [/\bLGPD\b|13\.709|prote[cç][aã]o de dados pessoais/i, /lgpd|protecao de dados/],
+    [/\bANPD\b|autoridade nacional de prote/i, /anpd/],
+    [/\bGDPR\b|direito comparado|uni[aã]o europeia.*dados/i, /comparad/],
+    [/\bCF\b|constitui[cç][aã]o federal|constitucional/i, /constitucional/],
+    [/9\.784|processo administrativo|atos? administrativ|administra[cç][aã]o (p[uú]blica )?(direta|indireta)|poderes administrativos|improbidade|8\.112|licita[cç]/i, /administrativo/],
+    [/\bLAI\b|acesso [àa] informa[cç][aã]o|12\.527/i, /administrativo|transparen/],
+    [/ag[eê]ncias? regulador|regula[cç][aã]o|regulat[oó]ri|13\.848|impacto regulat/i, /regulacao|agencias/],
+    [/seguran[cç]a da informa|ciberseguran|seguran[cç]a cibern|incidentes? de seguran|criptograf|ISO\/IEC 27/i, /seguranca/],
+    [/marco civil|12\.965|crimes? cibern|direito digital/i, /digital/],
+    [/intelig[eê]ncia artificial|computa[cç][aã]o em nuvem|bancos? de dados|big data|ci[eê]ncia de dados/i, /tecnologia|tratamento de dados/],
+    [/governan[cç]a p[uú]blica|gest[aã]o de riscos|planejamento estrat|[eé]tica no servi|conflito de interesses/i, /administracao publica|governanca/],
+    [/racioc[ií]nio l[oó]gico|proposi[cç]|probabilidade|estat[ií]stica|an[aá]lise combinat/i, /logic|raciocinio|estatist/],
+  ];
+  const INGLES = /\b(the|and|of|to|is|are|which|with|that|according|text)\b/gi;
+  // o comando ("Acerca de X, julgue…") diz o assunto; o enunciado só desempata. Sem certeza, fica sem disciplina.
+  function classificarGrupo(comando, textoBase, enunciados, voc) {
+    const port = discs.find((d) => /portugu/i.test(d.nome)), ing = discs.find((d) => /ingl/i.test(d.nome));
+    const tudo = [comando, textoBase, enunciados].join(' ');
+    if (ing && ((tudo.match(INGLES) || []).length > tudo.split(/\s+/).length * 0.08 || /\bjudge\b/i.test(comando))) return { d: ing, conf: 1 };
+    if (port && textoBase && /lingu[ií]stic|gramatical|coes[aã]o|coer[eê]ncia|sentidos|ideias|vocábulo|pontua|tipologia textual|gênero textual/i.test(comando)) return { d: port, conf: 1 };
+    // assuntos inequívocos no comando → disciplina cujo nome combina (se o plano tiver uma)
+    for (const [re, nome] of REGRAS) {
+      if (!re.test(comando)) continue;
+      const d = discs.find((x) => nome.test(norm(x.nome)));
+      if (d) return { d, conf: 1 };
+    }
+    const cmd = new Set(tokens(comando.replace(/julgue.*$/i, ''))), en = new Set(tokens(enunciados));
+    const sc = voc.v.map(({ d, m }) => {
+      let s = 0;
+      for (const t of cmd) if (m.has(t)) s += 3 * Math.min(m.get(t), 3) * voc.idf(t);
+      for (const t of en) if (m.has(t)) s += 0.5 * Math.min(m.get(t), 3) * voc.idf(t);
+      return { d, s };
+    }).sort((a, b) => b.s - a.s);
+    const [p1, p2] = sc;
+    return p1 && p1.s >= 8 && p1.s >= 1.35 * (p2?.s || 0) ? { d: p1.d, conf: p1.s / ((p2?.s || 0) + 1) } : null;
+  }
+  function topicoDe(d, txt) {
+    const tk = new Set(tokens(txt)); let melhor = null;
+    for (const t of topsDe(d.id)) {
+      const tt = [...new Set(tokens(t.titulo))]; if (!tt.length) continue;
+      const sc = tt.filter((x) => tk.has(x)).length / Math.sqrt(tt.length);
+      if (!melhor || sc > melhor.sc) melhor = { t, sc };
+    }
+    return melhor && melhor.sc >= 0.9 ? melhor.t : null;
+  }
+  // itens com o mesmo comando são do mesmo assunto: classifica o grupo todo junto
+  function classificar(itens, textoDe) {
+    const voc = vocabularios(), grupos = [];
+    for (const i of itens) { const g = grupos[grupos.length - 1]; if (g && g.comando === i.comando) g.itens.push(i); else grupos.push({ comando: i.comando, itens: [i] }); }
+    for (const g of grupos) {
+      const r = classificarGrupo(g.comando || '', textoDe(g.itens[0]) || '', g.itens.map((i) => i.enunciado).join(' '), voc);
+      for (const i of g.itens) {
+        i.disciplina_id = r ? r.d.id : null;
+        const t = r ? topicoDe(r.d, (g.comando || '') + ' ' + i.enunciado) : null;
+        i.topico_id = t ? t.id : null;
+      }
+    }
+    return itens;
+  }
+
+  // --- lista de provas
+  function renderQuestoes() {
+    $('q-lista').classList.toggle('hidden', !!provaAberta);
+    $('q-prova').classList.toggle('hidden', !provaAberta);
+    if (provaAberta) return renderProva();
+    const u = ultimaResp(), resp = (l) => l.filter((i) => u.has(i.id)), cert = (l) => l.filter((i) => u.get(i.id)?.correta === true).length;
+    const qv = validos(), r = resp(qv);
+    $('q-resumo').textContent = `${itensQ.length} itens em ${provas.length} provas · ${r.length} respondidos${r.length ? ` · ${pct(cert(r), r.length)}% de acerto (última resposta)` : ''}`;
+    const ne = errosAgora().length; $('n-erros').textContent = ne; $('btn-erros').disabled = !ne;
+    $('provas-body').innerHTML = provas.map((p) => {
+      const l = itensQ.filter((i) => i.prova_id === p.id), rr = resp(l);
+      return `<tr><td><b>${esc(p.nome)}</b><div class="small muted">${[p.banca, p.ano, p.arquivo].filter(Boolean).map(esc).join(' · ')}</div></td>
+        <td class="num">${l.length}${l.some((i) => i.gabarito === 'X') ? ` <span class="small muted">(${l.filter((i) => i.gabarito === 'X').length} anul.)</span>` : ''}</td>
+        <td class="num ${l.some((i) => !i.disciplina_id) ? 'neg' : ''}">${l.filter((i) => !i.disciplina_id).length || ''}</td>
+        <td class="num">${rr.length || ''}</td><td class="num">${rr.length ? pct(cert(rr), rr.length) + '%' : ''}</td>
+        <td style="white-space:nowrap"><button data-ver-prova="${p.id}">Ver itens</button> <button class="danger" data-del-prova="${p.id}" title="Excluir prova">✕</button></td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="vazio">Nenhuma prova ainda. Clique em <b>📄 Importar prova (PDF)</b>.</td></tr>';
+    const linhas = [...discs.map((d) => ({ nome: d.nome, l: qv.filter((i) => i.disciplina_id === d.id) })), { nome: 'Sem disciplina', l: qv.filter((i) => !i.disciplina_id) }].filter((x) => x.l.length);
+    $('q-disc-body').innerHTML = linhas.map((x) => { const rr = resp(x.l); return `<tr><td>${esc(x.nome)}</td><td class="num">${x.l.length}</td><td class="num">${rr.length || ''}</td><td class="num">${rr.length ? pct(cert(rr), rr.length) + '%' : ''}</td><td class="num neg">${rr.filter((i) => u.get(i.id).correta === false).length || ''}</td></tr>`; }).join('')
+      || '<tr><td colspan="5" class="vazio">—</td></tr>';
+  }
+  $('provas-body').addEventListener('click', async (ev) => {
+    const v = ev.target.closest('[data-ver-prova]'), d = ev.target.closest('[data-del-prova]');
+    if (v) { provaAberta = v.dataset.verProva; return renderQuestoes(); }
+    if (d) {
+      const p = provaPor(d.dataset.delProva);
+      if (!confirm(`Excluir a prova "${p.nome}" com os itens e as respostas dadas a eles?`)) return;
+      const { error } = await sb.from('estudo_provas').delete().eq('id', p.id);
+      if (error) return fail(error);
+      const fora = new Set(itensQ.filter((i) => i.prova_id === p.id).map((i) => i.id));
+      provas = provas.filter((x) => x.id !== p.id); itensQ = itensQ.filter((i) => !fora.has(i.id)); textosQ = textosQ.filter((t) => t.prova_id !== p.id); resps = resps.filter((r) => !fora.has(r.item_id));
+      render();
+    }
+  });
+  $('q-voltar').addEventListener('click', () => { provaAberta = null; renderQuestoes(); });
+
+  // --- itens de uma prova
+  function renderProva() {
+    const p = provaPor(provaAberta); if (!p) { provaAberta = null; return renderQuestoes(); }
+    const l = itensQ.filter((i) => i.prova_id === p.id);
+    $('qp-nome').textContent = p.nome;
+    $('qp-sub').textContent = `${l.length} itens (${l[0]?.numero ?? ''}–${l[l.length - 1]?.numero ?? ''}) · ${l.filter((i) => !i.disciplina_id).length} sem disciplina · clique no item para ver inteiro`;
+    $('qp-disc').innerHTML = opcoesDisc($('qp-disc').value, '(sem disciplina)');
+    if (!$('qp-de').value && l.length) { $('qp-de').value = l[0].numero; $('qp-ate').value = l[l.length - 1].numero; }
+    let cmd = null;
+    $('qp-body').innerHTML = l.map((i) => {
+      const cab = i.comando !== cmd ? `<tr><td></td><td colspan="3" class="small muted" style="padding-top:14px"><i>${esc(i.comando || '(sem comando)')}</i>${i.texto_id ? ` <span class="pill">${esc(textoPor(i.texto_id)?.rotulo || 'texto')}</span>` : ''}</td></tr>` : '';
+      cmd = i.comando;
+      const t = topPor(i.topico_id);
+      return `${cab}<tr><td class="num">${i.numero}</td><td><span class="pill ${i.gabarito === 'C' ? 'visto' : i.gabarito === 'E' ? 'atraso' : ''}">${i.gabarito || '?'}</span></td>
+        <td><select data-item-disc="${i.id}" style="max-width:220px">${opcoesDisc(i.disciplina_id, '(sem disciplina)')}</select>${t ? `<div class="small muted" title="tópico sugerido">${esc(t.titulo.slice(0, 60))}</div>` : ''}</td>
+        <td class="qp-item" data-abrir><span class="curto">${esc(i.enunciado.slice(0, 160))}${i.enunciado.length > 160 ? '…' : ''}</span><div class="full">${i.texto_id ? `<div class="run-texto">${esc(textoPor(i.texto_id)?.texto || '')}</div>` : ''}${esc(i.enunciado)}</div></td></tr>`;
+    }).join('');
+  }
+  $('qp-body').addEventListener('click', (ev) => { const c = ev.target.closest('[data-abrir]'); if (c && !ev.target.closest('select')) c.classList.toggle('aberto'); });
+  $('qp-body').addEventListener('change', async (ev) => {
+    const s = ev.target.closest('[data-item-disc]'); if (!s) return;
+    await salvarDiscItens([itensQ.find((i) => i.id === s.dataset.itemDisc)], s.value || null);
+  });
+  async function salvarDiscItens(lista, discId, topicos) {
+    try {
+      for (const i of lista) {
+        const patch = { disciplina_id: discId, topico_id: topicos ? topicos.get(i.id) || null : null };
+        const { error } = await sb.from('estudo_itens').update(patch).eq('id', i.id);
+        if (error) throw error;
+        Object.assign(i, patch);
+      }
+      toast(`${lista.length} ${lista.length === 1 ? 'item atualizado' : 'itens atualizados'}.`); renderProva();
+    } catch (e) { fail(e); }
+  }
+  $('qp-aplicar').addEventListener('click', () => {
+    const de = +$('qp-de').value, ate = +$('qp-ate').value;
+    const l = itensQ.filter((i) => i.prova_id === provaAberta && i.numero >= de && i.numero <= ate);
+    if (!l.length) return toast('Nenhum item nessa faixa.', true);
+    salvarDiscItens(l, $('qp-disc').value || null);
+  });
+  $('qp-classificar').addEventListener('click', async () => {
+    const l = itensQ.filter((i) => i.prova_id === provaAberta);
+    const copia = classificar(l.map((i) => ({ ...i })), (i) => textoPor(i.texto_id)?.texto);
+    const mud = copia.filter((c, k) => !l[k].disciplina_id && c.disciplina_id);
+    if (!mud.length) return toast('Nada a classificar (ou nenhuma disciplina reconheceu os itens).');
+    for (const c of mud) {
+      const i = l.find((x) => x.id === c.id);
+      const { error } = await sb.from('estudo_itens').update({ disciplina_id: c.disciplina_id, topico_id: c.topico_id }).eq('id', i.id);
+      if (error) return fail(error);
+      i.disciplina_id = c.disciplina_id; i.topico_id = c.topico_id;
+    }
+    toast(`${mud.length} itens classificados.`); renderProva();
+  });
+
+  // --- importar PDF
+  let lido = null;
+  $('btn-imp-prova').addEventListener('click', () => {
+    $('form-prova').reset(); lido = null; $('pr-previa').classList.add('hidden'); $('pr-ok').disabled = true; $('pr-status').textContent = '';
+    $('dlg-prova').showModal();
+  });
+  $('pr-ler').addEventListener('click', async () => {
+    const arq = $('pr-arq').files[0];
+    if (!arq) return toast('Escolha o PDF do caderno de provas.', true);
+    $('pr-status').textContent = 'Lendo o PDF…'; $('pr-ler').disabled = true;
+    try {
+      lido = await ProvaPDF.lerProva(arq, $('pr-gab').files[0] || null, $('pr-gab-txt').value.trim() || null);
+      const it = lido.itens, semGab = it.filter((i) => !i.gabarito), anul = it.filter((i) => i.gabarito === 'X');
+      const blocos = [...new Set(it.map((i) => i.bloco).filter(Boolean))].join(' / ');
+      $('pr-nome').value = [lido.orgao, lido.ano].filter(Boolean).join(' ') + (blocos ? ' — ' + blocos : '') || arq.name.replace(/\.pdf$/i, '');
+      $('pr-ano').value = lido.ano || '';
+      if (discs.length && $('pr-classificar').checked) classificar(it, (i) => lido.textos.find((t) => t.rotulo === i.rotulo_texto)?.texto);
+      $('pr-status').innerHTML = it.length
+        ? `<b>${it.length} itens</b> (${it[0].numero}–${it[it.length - 1].numero}) · ${lido.textos.length} textos de apoio · gabarito ${it.length - semGab.length}/${it.length}${anul.length ? ` · ${anul.length} anulados` : ''}${semGab.length ? ` · <span class="error">${semGab.length} sem gabarito</span>` : ''}`
+        : '<span class="error">Nenhum item reconhecido. É um caderno de provas objetivas certo/errado do Cebraspe?</span>';
+      let cmd = null;
+      $('pr-lista').innerHTML = it.map((i) => {
+        const cab = i.comando !== cmd ? `<h4>${esc(i.comando || '(sem comando)')}${i.rotulo_texto ? ` <span class="pill">${esc(i.rotulo_texto)}</span>` : ''}</h4>` : ''; cmd = i.comando;
+        return `${cab}<div><b>${i.numero}</b> <span class="pill ${i.gabarito === 'C' ? 'visto' : i.gabarito === 'E' ? 'atraso' : ''}">${i.gabarito || '?'}</span> ${esc(i.enunciado.slice(0, 140))}${i.enunciado.length > 140 ? '…' : ''}${i.disciplina_id ? ` <span class="small muted">→ ${esc(discPor(i.disciplina_id)?.nome)}</span>` : ''}</div>`;
+      }).join('');
+      $('pr-previa').classList.toggle('hidden', !it.length); $('pr-ok').disabled = !it.length;
+    } catch (e) { console.error(e); $('pr-status').innerHTML = `<span class="error">Não consegui ler o PDF: ${esc(e.message || e)}</span>`; }
+    $('pr-ler').disabled = false;
+  });
+  $('form-prova').addEventListener('submit', async (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    if (!lido) return;
+    $('pr-ok').disabled = true;
+    try {
+      if (!$('pr-classificar').checked) lido.itens.forEach((i) => { i.disciplina_id = null; i.topico_id = null; });
+      const { data: p, error } = await sb.from('estudo_provas').insert({ plano_id: plano.id, nome: $('pr-nome').value.trim() || 'Prova', banca: $('pr-banca').value.trim() || null, ano: +$('pr-ano').value || null, arquivo: $('pr-arq').files[0]?.name || null }).select().single();
+      if (error) throw error;
+      provas.push(p);
+      const mapa = {};
+      if (lido.textos.length) {
+        const { data, error: e2 } = await sb.from('estudo_textos').insert(lido.textos.map((t) => ({ prova_id: p.id, rotulo: t.rotulo, texto: t.texto }))).select();
+        if (e2) throw e2;
+        data.forEach((t) => (mapa[t.rotulo] = t.id)); textosQ.push(...data);
+      }
+      const rows = lido.itens.map((i) => ({ prova_id: p.id, numero: i.numero, bloco: i.bloco, comando: i.comando, texto_id: mapa[i.rotulo_texto] || null, enunciado: i.enunciado, gabarito: i.gabarito, disciplina_id: i.disciplina_id || null, topico_id: i.topico_id || null }));
+      for (let k = 0; k < rows.length; k += 200) {
+        const { data, error: e3 } = await sb.from('estudo_itens').insert(rows.slice(k, k + 200)).select();
+        if (e3) throw e3;
+        itensQ.push(...data);
+      }
+      $('dlg-prova').close(); toast(`Prova importada: ${rows.length} itens.`); provaAberta = p.id; render();
+    } catch (e) { fail(e); $('pr-ok').disabled = false; }
+  });
+
+  // --- configurar e resolver simulado
+  const LS_RUN = 'mantini.estudos.simulado.v1';
+  let run = JSON.parse(localStorage.getItem(LS_RUN) || 'null'), runTimer = null;
+  function disponiveis() {
+    const f = $('ru-filtro').value, u = ultimaResp();
+    const ds = new Set([...$('ru-discs').querySelectorAll('input:checked')].map((i) => i.value));
+    const ps = new Set([...$('ru-provas').querySelectorAll('input:checked')].map((i) => i.value));
+    return validos().filter((i) => ps.has(i.prova_id) && ds.has(i.disciplina_id || '') && (f === 'todos' || (f === 'ineditos' ? !u.has(i.id) : u.get(i.id)?.correta === false)));
+  }
+  function abrirConfigSim(filtro) {
+    if (run && run.plano === plano.id && confirm('Há um simulado em andamento. Continuar de onde parou?')) return retomarRun();
+    if (!validos().length) return toast('Importe uma prova com gabarito primeiro.', true);
+    const qv = validos(), conta = (id) => qv.filter((i) => (i.disciplina_id || '') === id).length;
+    $('ru-nome').value = `Simulado ${sims.length + 1}`; $('ru-filtro').value = filtro || 'todos'; $('ru-modo').value = 'prova'; $('ru-ordem').value = filtro === 'erros' ? 'prova' : 'aleatoria';
+    $('ru-discs').innerHTML = [...discs.map((d) => [d.id, d.nome]), ['', 'Sem disciplina']].filter(([id]) => conta(id)).map(([id, n]) => `<label><input type="checkbox" value="${id}" checked> ${esc(n)} <span class="muted">(${conta(id)})</span></label>`).join('');
+    $('ru-provas').innerHTML = provas.map((p) => `<label><input type="checkbox" value="${p.id}" checked> ${esc(p.nome)}</label>`).join('');
+    atualizarDisp(true); $('dlg-run').showModal();
+  }
+  function atualizarDisp(reset) {
+    const n = disponiveis().length;
+    if (reset || +$('ru-qtd').value > n || !$('ru-qtd').value) $('ru-qtd').value = Math.min(n, 60);
+    $('ru-disp').textContent = `${n} itens disponíveis com esses filtros (anulados ficam de fora).`;
+  }
+  $('form-run').addEventListener('change', (ev) => { if (ev.target.id !== 'ru-qtd') atualizarDisp(); });
+  $('btn-novo-sim-q').addEventListener('click', () => abrirConfigSim());
+  $('btn-erros').addEventListener('click', () => abrirConfigSim('erros'));
+  $('form-run').addEventListener('submit', (ev) => {
+    if (ev.submitter?.value !== 'ok') return;
+    ev.preventDefault();
+    let l = disponiveis(); const qtd = Math.max(1, +$('ru-qtd').value || l.length);
+    if (!l.length) return toast('Nenhum item com esses filtros.', true);
+    const ordemProva = (a, b) => provas.indexOf(provaPor(a.prova_id)) - provas.indexOf(provaPor(b.prova_id)) || a.numero - b.numero;
+    if ($('ru-ordem').value === 'aleatoria') {
+      // embaralha por grupo de comando (itens do mesmo texto ficam juntos), depois corta
+      const grupos = []; l.sort(ordemProva).forEach((i) => { const g = grupos[grupos.length - 1]; if (g && g[0].prova_id === i.prova_id && g[0].comando === i.comando) g.push(i); else grupos.push([i]); });
+      for (let k = grupos.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [grupos[k], grupos[j]] = [grupos[j], grupos[k]]; }
+      l = grupos.flat().slice(0, qtd);
+    } else l = l.sort(ordemProva).slice(0, qtd);
+    run = { plano: plano.id, nome: $('ru-nome').value.trim() || 'Simulado', modo: $('ru-modo').value, ids: l.map((i) => i.id), resp: {}, idx: 0, acumulado: 0, inicio: Date.now() };
+    salvarRun(); $('dlg-run').close(); retomarRun();
+  });
+  const salvarRun = () => (run ? localStorage.setItem(LS_RUN, JSON.stringify(run)) : localStorage.removeItem(LS_RUN));
+  const tempoRun = () => (run ? run.acumulado + (run.inicio ? Date.now() - run.inicio : 0) : 0);
+  function retomarRun() {
+    run.ids = run.ids.filter((id) => itensQ.some((i) => i.id === id));
+    if (!run.ids.length) { run = null; salvarRun(); return toast('Os itens desse simulado não existem mais.', true); }
+    if (!run.inicio) run.inicio = Date.now();
+    salvarRun(); mostrar('run'); window.scrollTo(0, 0); desenharItem();
+    clearInterval(runTimer); runTimer = setInterval(() => { const s = Math.floor(tempoRun() / 1000); $('run-tempo').textContent = `${s >= 3600 ? Math.floor(s / 3600) + ':' : ''}${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`; }, 500);
+  }
+  function desenharItem() {
+    const id = run.ids[run.idx], i = itensQ.find((x) => x.id === id), tx = textoPor(i.texto_id), p = provaPor(i.prova_id);
+    $('run-nome').textContent = run.nome;
+    $('run-prog').textContent = `item ${run.idx + 1} de ${run.ids.length} · ${Object.keys(run.resp).length} respondidos · ${run.modo === 'treino' ? 'treino' : 'prova'}`;
+    $('run-texto-wrap').classList.toggle('hidden', !tx);
+    if (tx) { $('run-texto-rot').textContent = tx.rotulo ? 'Texto ' + tx.rotulo : 'Texto'; $('run-texto').textContent = tx.texto; }
+    $('run-comando').textContent = i.comando || '';
+    $('run-num').textContent = `${run.idx + 1}.`;
+    $('run-enunciado').textContent = i.enunciado;
+    const r = run.resp[id];
+    document.querySelectorAll('#view-run .resp').forEach((b) => b.classList.toggle('sel', r !== undefined && b.dataset.resp === r));
+    const fb = $('run-feedback');
+    if (run.modo === 'treino' && r !== undefined) {
+      const ok = r === i.gabarito;
+      fb.className = 'fb ' + (r === '' ? 'neutro' : ok ? 'ok' : 'nok');
+      fb.textContent = `${r === '' ? 'Em branco.' : ok ? '✓ Acertou.' : '✗ Errou.'} Gabarito: ${i.gabarito === 'C' ? 'CERTO' : 'ERRADO'} · ${p?.nome || ''}, item ${i.numero}`;
+    } else fb.className = 'hidden';
+    $('run-ant').disabled = run.idx === 0; $('run-prox').disabled = run.idx === run.ids.length - 1;
+    $('run-grade').innerHTML = run.ids.map((x, k) => {
+      const rr = run.resp[x], it = itensQ.find((y) => y.id === x);
+      const cls = run.modo === 'treino' && rr !== undefined && rr !== '' ? (rr === it.gabarito ? 'certo' : 'errado') : rr !== undefined ? 'resp-ok' : '';
+      return `<button data-ir="${k}" class="${cls} ${k === run.idx ? 'atual' : ''}">${k + 1}${rr ? ' ' + rr : ''}</button>`;
+    }).join('');
+  }
+  function responder(v) {
+    const id = run.ids[run.idx];
+    if (run.modo === 'treino' && run.resp[id] !== undefined) return;     // no treino a resposta vale a primeira vez
+    run.resp[id] = v; salvarRun();
+    if (run.modo === 'prova' && run.idx < run.ids.length - 1) run.idx++;
+    desenharItem();
+  }
+  document.querySelectorAll('#view-run .resp').forEach((b) => b.addEventListener('click', () => responder(b.dataset.resp)));
+  $('run-ant').addEventListener('click', () => { run.idx--; salvarRun(); desenharItem(); });
+  $('run-prox').addEventListener('click', () => { run.idx++; salvarRun(); desenharItem(); });
+  $('run-grade').addEventListener('click', (ev) => { const b = ev.target.closest('[data-ir]'); if (b) { run.idx = +b.dataset.ir; salvarRun(); desenharItem(); } });
+  document.addEventListener('keydown', (ev) => {
+    if ($('view-run').classList.contains('hidden') || ev.target.closest('input, textarea, select') || document.querySelector('dialog[open]')) return;
+    const k = ev.key.toLowerCase();
+    if (k === 'c') responder('C'); else if (k === 'e') responder('E'); else if (k === 'b') responder('');
+    else if (ev.key === 'ArrowRight' && run.idx < run.ids.length - 1) { run.idx++; desenharItem(); } else if (ev.key === 'ArrowLeft' && run.idx > 0) { run.idx--; desenharItem(); }
+  });
+  $('run-sair').addEventListener('click', () => { run.acumulado = tempoRun(); run.inicio = null; salvarRun(); clearInterval(runTimer); mostrar('plano'); render(); toast('Simulado pausado. Para continuar: ❓ Questões → ▶ Novo simulado.'); });
+  $('run-fim').addEventListener('click', async () => {
+    const falta = run.ids.length - Object.keys(run.resp).length;
+    if (falta && !confirm(`${falta} itens sem resposta vão contar como em branco. Finalizar?`)) return;
+    $('run-fim').disabled = true;
+    try { await finalizarRun(); } catch (e) { fail(e); }
+    $('run-fim').disabled = false;
+  });
+  async function finalizarRun() {
+    const its = run.ids.map((id) => itensQ.find((i) => i.id === id));
+    const nota = (l) => { const c = l.filter((i) => run.resp[i.id] === i.gabarito).length, e = l.filter((i) => run.resp[i.id] && run.resp[i.id] !== i.gabarito).length; return { total: l.length, certas: c, erradas: e }; };
+    const g = nota(its), minutos = Math.max(1, Math.round(tempoRun() / 60000));
+    const porDisc = [...new Set(its.map((i) => i.disciplina_id))].map((d) => ({ disciplina_id: d, nome: discPor(d)?.nome || 'Sem disciplina', ...nota(its.filter((i) => i.disciplina_id === d)) }));
+    const { data: sim, error } = await sb.from('estudo_simulados').insert({ plano_id: plano.id, nome: run.nome, data: hoje(), ...g, minutos, por_disciplina: porDisc, origem: 'questoes', obs: run.modo === 'treino' ? 'treino' : null }).select().single();
+    if (error) throw error;
+    sims.unshift(sim);
+    const rows = its.map((i) => { const r = run.resp[i.id] || null; return { item_id: i.id, simulado_id: sim.id, resposta: r, correta: r ? r === i.gabarito : null }; });
+    for (let k = 0; k < rows.length; k += 300) {
+      const { data, error: e2 } = await sb.from('estudo_respostas').insert(rows.slice(k, k + 300)).select('item_id, resposta, correta, respondido_em, simulado_id');
+      if (e2) throw e2; resps.push(...data);
+    }
+    // tempo e questões entram nas sessões (uma por disciplina), para o painel e a meta da semana
+    for (const d of porDisc) {
+      if (!d.disciplina_id) continue;
+      const m = Math.max(1, Math.round((minutos * d.total) / g.total)), resp = d.certas + d.erradas;
+      const { data, error: e3 } = await sb.from('estudo_sessoes').insert({ plano_id: plano.id, disciplina_id: d.disciplina_id, data: hoje(), minutos: m, tipo: 'questoes', questoes: resp || null, acertos: resp ? d.certas : null, obs: run.nome }).select().single();
+      if (e3) throw e3; sess.unshift(data);
+    }
+    // erro em item com tópico: baixa o domínio e antecipa a revisão para amanhã
+    const amanha = addDias(hoje(), 1);
+    for (const i of its) {
+      const t = topPor(i.topico_id), r = run.resp[i.id];
+      if (!t || !r || r === i.gabarito) continue;
+      const patch = { dominio: Math.max(0, t.dominio - 1) };
+      if (t.status === 'visto' && (!t.proxima_revisao || t.proxima_revisao > amanha)) patch.proxima_revisao = amanha;
+      try { await atualizarTopico(t, patch); } catch (e) { console.error(e); }
+    }
+    const respostas = run.resp; run = null; salvarRun(); clearInterval(runTimer);
+    mostrarResultado(sim, its, respostas);
+  }
+  function verSimulado(id) {
+    const sim = sims.find((s) => s.id === id), rr = resps.filter((r) => r.simulado_id === id);
+    const its = rr.map((r) => itensQ.find((i) => i.id === r.item_id)).filter(Boolean);
+    if (!its.length) return toast('Os itens deste simulado não estão mais no banco.', true);
+    mostrarResultado(sim, its, Object.fromEntries(rr.map((r) => [r.item_id, r.resposta || ''])));
+  }
+  let resAtual = null;
+  function mostrarResultado(sim, its, respostas) {
+    resAtual = { sim, its, respostas };
+    mostrar('res'); window.scrollTo(0, 0);
+    $('res-nome').textContent = `${sim.nome} — ${brDate(sim.data)}`;
+    const liq = sim.certas - sim.erradas, br = sim.total - sim.certas - sim.erradas;
+    $('res-resumo').innerHTML = `<div class="card"><span>Nota líquida</span><b>${liq}</b><small>de ${sim.total} itens (${pct(liq, sim.total)}%)</small></div>
+      <div class="card"><span>Certas</span><b class="pos">${sim.certas}</b></div><div class="card"><span>Erradas</span><b class="neg">${sim.erradas}</b></div>
+      <div class="card"><span>Em branco</span><b>${br}</b></div><div class="card"><span>Tempo</span><b>${fmtMin(sim.minutos)}</b><small>${sim.minutos && sim.total ? Math.round((sim.minutos * 60) / sim.total) + ' s por item' : ''}</small></div>`;
+    $('res-disc').innerHTML = (sim.por_disciplina || []).map((d) => `<tr><td>${esc(d.nome)}</td><td class="num">${d.total}</td><td class="num pos">${d.certas}</td><td class="num neg">${d.erradas}</td><td class="num">${d.total - d.certas - d.erradas}</td><td class="num"><b>${d.certas - d.erradas}</b></td></tr>`).join('');
+    desenharItensResultado();
+  }
+  function desenharItensResultado() {
+    const { its, respostas } = resAtual, so = $('res-so-erros').checked;
+    $('res-itens').innerHTML = its.map((i, k) => {
+      const r = respostas[i.id] || '', ok = r && r === i.gabarito;
+      if (so && ok) return '';
+      const tx = textoPor(i.texto_id), p = provaPor(i.prova_id);
+      return `<div class="card res-item ${r ? (ok ? 'certo' : 'errado') : ''}">
+        <div class="small muted">${k + 1}. ${esc(p?.nome || '')} · item ${i.numero}${discPor(i.disciplina_id) ? ' · ' + esc(discPor(i.disciplina_id).nome) : ''}</div>
+        ${tx ? `<details><summary class="small">Texto ${esc(tx.rotulo || '')}</summary><div class="run-texto">${esc(tx.texto)}</div></details>` : ''}
+        <p class="small muted">${esc(i.comando || '')}</p><p>${esc(i.enunciado)}</p>
+        <p><b>Sua resposta:</b> ${r || 'em branco'} · <b>Gabarito:</b> ${i.gabarito} ${r ? (ok ? '<span class="pos">✓</span>' : '<span class="neg">✗</span>') : ''}</p></div>`;
+    }).join('');
+  }
+  $('res-so-erros').addEventListener('change', desenharItensResultado);
+  $('res-voltar').addEventListener('click', () => { mostrar('plano'); location.hash = 'simulados'; setAba('simulados'); });
 
   // ===================== Desempenho =====================
   function renderDesempenho() {
