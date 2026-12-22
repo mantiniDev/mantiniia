@@ -457,9 +457,10 @@
     $('dlg-disc').close(); render(); preencherCrono();
   });
   async function inserirTopicos(d, lista) {
-    const existentes = new Set(topsDe(d.id).map((t) => norm(t.titulo)));
+    const chave = (t) => (t.numero || '') + '|' + norm(t.titulo);     // o mesmo título pode repetir com outro número (ex.: 4.4 e 7.7)
+    const existentes = new Set(topsDe(d.id).map(chave));
     let ordem = Math.max(-1, ...topsDe(d.id).map((t) => t.ordem)) + 1;
-    const rows = lista.filter((t) => t.titulo && !existentes.has(norm(t.titulo)) && existentes.add(norm(t.titulo)))
+    const rows = lista.filter((t) => t.titulo && !existentes.has(chave(t)) && existentes.add(chave(t)))
       .map((t) => ({ disciplina_id: d.id, titulo: t.titulo.slice(0, 600), numero: t.numero || null, ordem: ordem++ }));
     for (let i = 0; i < rows.length; i += 500) {
       const { data, error } = await sb.from('estudo_topicos').insert(rows.slice(i, i + 500)).select();
@@ -526,13 +527,17 @@
       return out.filter((d) => d.nome && d.topicos.length);
     }
     // mantém as quebras de linha: um título de disciplina começa no início do texto, numa linha nova ou depois de ". " / "; "
-    const t = String(texto || '').replace(/[ \t\u00a0]+/g, ' ').trim();
-    const re = /(^|\n|[.;] )\s*([A-ZÀ-ÖØ-Þ][A-ZÀ-ÖØ-Þ0-9 ,\-–\/()ºª]{2,}?)\s*:\s/g;
+    const t = String(texto || '').replace(/[ \t\u00a0]+/g, ' ').trim()
+      .replace(/(^|\n) ?CARGO \d+ ?:[^\n]*(?:\n[A-ZÀ-ÖØ-Þ ]+(?=\n))?/g, '$1');   // cabeçalho "CARGO 4: ESPECIALISTA… – FORMAÇÃO: …" (pode quebrar a linha)
+    // o título pode quebrar de linha ("…NO AMBIENTE\nDIGITAL E…") e ter sigla no plural ("APIs")
+    // e alguns editais separam com ponto: "PROTEÇÃO DE DADOS PESSOAIS. Lei Geral…"
+    const re = /(^|\n|[.;] )\s*([A-ZÀ-ÖØ-Þ](?:[A-ZÀ-ÖØ-Þ0-9 ,\-–\/()ºª&\n]|(?<=[A-Z])s(?=[\s,]))+?)\s*(?::\s|\.\s(?=[A-ZÀ-Ý][a-zà-ÿ]))/g;
     const cabs = [];
     let m;
     while ((m = re.exec(t))) {
-      let nome = m[2].trim().replace(/^[\s,\-–]+|[\s,\-–]+$/g, '');
+      let nome = m[2].replace(/\s*\n\s*/g, ' ').trim().replace(/^[\s,\-–]+|[\s,\-–]+$/g, '');
       if ((nome.match(/[A-ZÀ-Þ]/g) || []).length < 4) continue;
+      if (t[re.lastIndex - 2] === '.' && nome.split(' ').length < 3) continue;   // com ponto, só título de 3+ palavras
       if (/\)$/.test(nome) && !nome.includes('(')) continue;
       cabs.push({ nome, ini: m.index + m[1].length, fim: re.lastIndex });
       re.lastIndex -= 1;                                     // o espaço final pode abrir o próximo item
@@ -548,6 +553,7 @@
       let nome = c.nome;
       const mb = nome.match(BLOCO);
       if (mb) { bloco = tituloDisciplina(mb[1]); nome = mb[2] || ''; }
+      if (/^CARGO\s+\d+\b/i.test(nome)) return;                // "CARGO 4: ESPECIALISTA… – FORMAÇÃO: …" é cabeçalho, não disciplina
       const corpo = t.slice(c.fim, i + 1 < cabs.length ? cabs[i + 1].ini : t.length).replace(/\s+/g, ' ')
         .replace(/\s*CONHECIMENTOS (?:BÁSICOS|GERAIS|ESPECÍFICOS|COMPLEMENTARES|COMUNS)(?: PARA [^.]*?CARGOS?)?\s*$/, '');
       const itens = itensNumerados(corpo, juntar);
@@ -561,19 +567,20 @@
     const siglas = /^(LGPD|ANPD|TI|TIC|GDPR|ISO|IEC|ABNT|NBR|LAI|CF|STF|CNPD|IA|II|III|IV)$/;
     return s.toLowerCase().split(' ').map((w, i) => {
       const nucleo = w.replace(/[^\p{L}\d]/gu, '');
+      if (nucleo === 'apis') return w.replace('apis', 'APIs');
       if (siglas.test(nucleo.toUpperCase())) return w.toUpperCase();
       if (i && peq.has(w)) return w;
       return w.replace(/\p{L}/u, (c) => c.toUpperCase());
     }).join(' ');
   }
   function itensNumerados(corpo, juntar) {
-    const re = /(^|\s)(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+(?=\S)/g;
+    const re = /(^|\s)(\d{1,2}(?:\.\d{1,2}){0,3})\.?(?=\s+\S)/g;   // não consome o espaço: "Top 10. 5 Item" ainda acha o 5
     const aceitos = []; let cur = [], m;
     while ((m = re.exec(corpo))) {
       const p = m[2].split('.').map(Number);
       let ok = false;
       if (!cur.length) ok = p.length === 1 && p[0] === 1;
-      else if (p.length === cur.length + 1) ok = p.slice(0, -1).every((x, k) => x === cur[k]) && p[p.length - 1] === 1;
+      else if (p.length === cur.length + 1) ok = p.slice(0, -1).every((x, k) => x === cur[k]) && p[p.length - 1] <= 2;   // tolera edital que pula o x.1
       else if (p.length <= cur.length) ok = p.slice(0, -1).every((x, k) => x === cur[k]) && p[p.length - 1] === cur[p.length - 1] + 1;
       if (ok) { aceitos.push({ numero: m[2], ini: m.index + m[1].length, fim: re.lastIndex }); cur = p; }
     }
@@ -1116,7 +1123,7 @@
   function sugeridosFaltando() {
     const ja = new Set(mats.map(chaveMat)), out = [];
     CATALOGO.forEach((c) => {
-      const d = discs.find((x) => norm(x.nome).includes(c.disc)); if (!d) return;
+      const d = discs.find((x) => norm(x.nome) === c.disc) || discs.find((x) => norm(x.nome).startsWith(c.disc)) || discs.find((x) => norm(x.nome).includes(c.disc)); if (!d) return;
       const t = c.top ? topsDe(d.id).find((x) => norm(x.titulo).includes(c.top)) : null;
       const row = { plano_id: plano.id, disciplina_id: d.id, topico_id: t ? t.id : null, titulo: c.titulo, url: c.url, tipo: c.tipo, descricao: c.descricao };
       const k = chaveMat(row); if (ja.has(k)) return; ja.add(k); out.push(row);

@@ -27,7 +27,7 @@ assets/sistemas/    ícones dos sistemas (emblema padrão + símbolo central)
 clientes/           sistema Clientes (clientes, contratos de honorários, parcelas, recibo em PDF)
 videos/             Juntar vídeos (AVI MJPEG da câmera de ação → um MP4 H.264, tudo no navegador)
 lgpd/               Kit LGPD (inventário das operações de tratamento por empresa; catalogo.js = bases legais e modelos)
-estudos/            Estudos (plano de estudos para concurso; modelos.js = conteúdo provável da ANPD 2026)
+estudos/            Estudos (plano de estudos para concurso; modelos.js = conteúdo do Edital nº 1 – ANPD 2026, 4 cargos)
 assets/icon.svg     emblema (favicon, topo); logo-quadrado.svg = como o original; logo.svg = emblema + nome
 assets/logo-antigo.jpg  logo original (referência); PNG: icon-512/192 (app, redes), favicon-32, emblema-512
 ferramentas/gerar_icones.py  gera todos os SVG do logo e dos sistemas; exportar_png.js gera os PNG
@@ -160,16 +160,18 @@ Tabelas `organizacoes` e `tratamentos`, com RLS (dono + acesso ao sistema "lgpd"
 
 ### Estudos (`/estudos/`)
 
-Plano de estudos para concurso (primeiro plano: **ANPD 2026 — Especialista em Regulação e Proteção de Dados**, Cebraspe).
+Plano de estudos para concurso (primeiro plano: **ANPD 2026 — Especialista em Regulação de Proteção de Dados**, Cebraspe, Edital nº 1 de 18/12/2026,
+prova em 18/4/2027).
 
 - **Plano:** nome, banca, cargo, data da prova (contagem regressiva), meta de horas por semana e dias de estudo.
   Vários planos por pessoa (troca no topo).
 - **Edital:** disciplinas (bloco, peso, nº de itens) e tópicos. Cada tópico tem situação (○ não estudado → ◐ estudando →
   ✓ visto), domínio de 0 a 5 estrelas, anotações e o tempo estudado nele. Começa por um **modelo** (`estudos/modelos.js`,
-  conteúdo provável enquanto o edital não sai) ou por **Importar edital**: cola o texto do Cebraspe
+  um por cargo do edital oficial: P1 básicos, P2 específicos e a discursiva) ou por **Importar edital**: cola o texto do Cebraspe
   (`DISCIPLINA: 1 item. 2 item. 2.1 subitem…`), com prévia antes de gravar. Os números só valem em sequência (1, 2, 2.1,
-  2.2, 3…), para não confundir "Lei 8.112 de 1990" com um item; "CONHECIMENTOS BÁSICOS/ESPECÍFICOS" vira o bloco. Também
-  aceita `# Disciplina` + um tópico por linha. Disciplina com o mesmo nome só recebe os tópicos novos (nada é apagado).
+  2.2, 3…; o edital pode pular o x.1), para não confundir "Lei 8.112 de 1990" com um item; "CONHECIMENTOS BÁSICOS/ESPECÍFICOS" vira o bloco. Também
+  aceita título com ponto (`PROTEÇÃO DE DADOS PESSOAIS. Lei…`), título que quebra de linha e ignora o cabeçalho
+  `CARGO n: …`. Também aceita `# Disciplina` + um tópico por linha. Disciplina com o mesmo nome só recebe os tópicos novos (nada é apagado).
 - **Hoje:** dias até a prova, horas na semana × meta, meta do dia, % do edital visto e % de acerto (30 dias).
   **Sugestão do dia**: a meta semanal é dividida por peso × quanto falta dominar (disciplina com tudo visto pesa menos);
   mostra as 3 disciplinas mais atrasadas na semana com o próximo tópico.
