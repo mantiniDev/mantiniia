@@ -701,6 +701,7 @@
       $('rs-fim').innerHTML = `<div class="aviso ok">✅ Resumo pronto: <b>${esc(nome)}</b> · ${fmtDur(out / fps)} · ${segs.length} lance(s) · gerado em ${fmtDur((performance.now() - t0) / 1000)}.
         ${gravavel ? 'Já está salvo na pasta escolhida.' : ''}${falhas ? ` ${falhas} quadro(s) com defeito foram trocados pelo anterior.` : ''}</div>${link}`;
       if (auto && !gravavel) $('rs-baixar')?.click();
+      if (auto) $('rs-fim').insertAdjacentHTML('beforeend', `<p class="small muted" style="margin:6px 0 0">O vídeo completo (<b>${esc(J().nomeBase() || 'video.mp4')}</b>) é outro arquivo: veja o quadro "✅ Vídeo pronto" acima.</p>`);
       J().toast(auto ? 'Vídeo e resumo prontos!' : 'Resumo pronto!');
     } catch (e) {
       try { venc.close(); aenc?.close(); } catch { /* já fechado */ }

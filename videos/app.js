@@ -299,8 +299,12 @@
         ['Tamanho', tamFinal ? fmtTam(tamFinal) : 'gravado na pasta escolhida'], ['Tempo de conversão', fmtDur(seg)],
  ['Formato', `H.264 ${sd.w}×${sd.h} · ${a ? (a.mux === 'aac' ? 'AAC' : 'Opus') : 'sem áudio'}`]]
         .map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
-      $('fim-txt').textContent = gravavel ? 'O MP4 já está salvo na pasta que você escolheu. É só enviar para o YouTube.' : 'Clique em "Baixar o MP4" e depois envie para o YouTube.';
-      if (!gravavel) { const b = $('baixar'); b.href = URL.createObjectURL(new Blob([alvo.buffer], { type: 'video/mp4' })); b.download = nome; b.classList.remove('hidden'); }
+      $('fim-txt').textContent = gravavel ? 'O MP4 já está salvo na pasta que você escolheu. É só enviar para o YouTube.'
+        : 'O download do MP4 começou (pasta de Downloads). Se o navegador bloquear, clique em "Baixar o MP4". Depois é só enviar para o YouTube.';
+      if (!gravavel) {
+        const b = $('baixar'); b.href = URL.createObjectURL(new Blob([alvo.buffer], { type: 'video/mp4' })); b.download = nome; b.classList.remove('hidden');
+        b.click();   // baixa já, como o resumo (antes só ficava o botão e, com o resumo junto, só o resumo era baixado)
+      }
       else $('baixar').classList.add('hidden');
       $('barra').value = 1; $('st-pct').textContent = '100%'; $('st-eta').textContent = '—';
       toast('Vídeo pronto!');
